@@ -261,7 +261,7 @@
     noResults.classList.add("d-none");
     try {
       const qs = new URLSearchParams({what: kw, where: loc, type, page: "1", limit: "20"});
-      const response = await fetch(`${window.ElevateAuth.url('/job-search')}?${qs.toString()}`, {headers:{Accept:"application/json"}});
+      const response = await window.ElevateAuth.request(`/job-search?${qs.toString()}`, {headers:{Accept:"application/json"}});
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (data.configured === false) {

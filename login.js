@@ -70,7 +70,7 @@
         if (mode === 'signup') payload.name = $('name').value.trim();
       }
 
-      const r = await fetch(ElevateAuth.url(endpoint), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const r = await ElevateAuth.request(endpoint, { method: 'POST', body: JSON.stringify(payload) });
       const raw = await r.text();
       let data = {};
       try { data = raw ? JSON.parse(raw) : {}; } catch { throw new Error('The Python API returned an invalid response. Make sure the Elevate backend is running.'); }

@@ -4,7 +4,22 @@
   const USER_KEY='elevate_auth_user';
   const isLocal=location.hostname==='localhost'||location.hostname==='127.0.0.1';
   const API_BASE=window.ELEVATE_API_BASE||(isLocal?'http://127.0.0.1:8000':'https://elevate-api-meghanapadi8-eng.onrender.com');
-  const api=(path, options={})=>fetch(`${API_BASE}${path}`,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});
+  const api=async(path, options={})=>{
+    const timeout=Number(options.timeout)||15000;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),timeout);
+    try{
+      const response=await fetch(`${API_BASE}${path}`,{...options,timeout:undefined,signal:options.signal||controller.signal,headers:{'Content-Type':'application/json',...(options.headers||{})}});
+      if(response.status===429){
+        const retry=response.headers.get('Retry-After');
+        return new Response(JSON.stringify({error:`Too many requests. Please wait${retry?` ${retry} seconds`:''} and try again.`}),{status:429,statusText:'Too Many Requests',headers:{'Content-Type':'application/json'}});
+      }
+      return response;
+    }catch(error){
+      if(error?.name==='AbortError')throw new Error('The request timed out. Please check your connection and try again.');
+      throw new Error('Elevate could not reach the server. Please try again.');
+    }finally{clearTimeout(timer)}
+  };
   window.ElevateAuth={
     url:path=>`${API_BASE}${path.startsWith('/')?path:`/${path}`}`,
     token:()=>localStorage.getItem(TOKEN_KEY),
