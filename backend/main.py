@@ -1019,7 +1019,8 @@ def guided_copilot(message: str, context: dict[str, Any], *, ai_unavailable: boo
 
 
 @app.post("/copilot")
-def copilot(data: dict[str, Any], user: dict[str, Any] = Depends(current_user)):
+def copilot(data: dict[str, Any], request: Request, user: dict[str, Any] = Depends(current_user)):
+    rate_limit(request, "copilot", 30, 3600)
     message = str(data.get("message") or "").strip()
     if not message:
         raise HTTPException(400, "Please enter a question.")
