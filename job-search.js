@@ -302,7 +302,7 @@
     document.getElementById("linkLinkedIn").href = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}${l ? `&location=${encodeURIComponent(l)}` : ""}`;
     document.getElementById("linkIndeed").href = `https://in.indeed.com/jobs?q=${encodeURIComponent(q)}${l ? `&l=${encodeURIComponent(l)}` : ""}`;
     document.getElementById("linkNaukri").href = `https://www.naukri.com/${encodeURIComponent(q.replace(/\s+/g,'-'))}-jobs${l ? `-in-${encodeURIComponent(l.replace(/\s+/g,'-'))}` : ""}`;
-    document.getElementById("linkGlassdoor").href = `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}`;
+    document.getElementById("linkGlassdoor").href = `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}${l ? `&locT=C&locKeyword=${encodeURIComponent(l)}` : ""}`;
   }
 
   document.getElementById("searchBtn").addEventListener("click", applyFilters);
