@@ -685,6 +685,53 @@
     showToast("Resume data exported", "bi-download");
   }
 
+  function downloadBlob(blob, extension) {
+    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    const stem = (state.fullName || "elevate-resume").trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "resume";
+    link.href = url; link.download = `${stem}.${extension}`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  function ensureExportReady() {
+    if (!state.fullName.trim()) { showToast("Add your name before exporting", "bi-exclamation-circle"); closeModal("exportModal"); activateTab("personal"); return false; }
+    if (!window.ElevateResumeExport) { showToast("Export tools did not load. Refresh and try again.", "bi-exclamation-circle"); return false; }
+    return true;
+  }
+  function openExportModal() {
+    if (!ensureExportReady()) return;
+    const shared = window.ElevateResumeExport.safeResume(state);
+    const visible = shared.sectionOrder.filter(key => window.ElevateResumeExport.sectionBlocks(shared)[key]?.length).map(key => window.ElevateResumeExport.SECTION_LABELS[key]);
+    const contacts = [shared.email && "email", shared.phone && "phone", shared.location && "location", shared.linkedin && "LinkedIn", shared.website && "website"].filter(Boolean);
+    document.getElementById("shareFieldSummary").innerHTML = `<strong>Snapshot preview</strong><span>${esc(shared.fullName)}${shared.jobTitle ? ` · ${esc(shared.jobTitle)}` : ""}</span><span>Sections: ${esc(visible.join(", ") || "none")}</span><span>Contact fields: ${esc(contacts.join(", ") || "none")}</span>`;
+    const result = document.getElementById("shareResult"); result.hidden = true;
+    document.getElementById("shareUrl").value = "";
+    openModal("exportModal");
+  }
+  function downloadDocx() {
+    if (!ensureExportReady()) return;
+    downloadBlob(window.ElevateResumeExport.toDocx(state), "docx");
+    showToast("ATS-friendly DOCX downloaded", "bi-file-earmark-word");
+  }
+  function downloadText() {
+    if (!ensureExportReady()) return;
+    downloadBlob(new Blob([window.ElevateResumeExport.toPlainText(state)], { type: "text/plain;charset=utf-8" }), "txt");
+    showToast("Plain-text resume downloaded", "bi-file-earmark-text");
+  }
+  function createShareLink() {
+    try {
+      const url = new URL("resume-share.html", location.href);
+      url.hash = window.ElevateResumeExport.encodeShare(state);
+      const input = document.getElementById("shareUrl"), preview = document.getElementById("previewShareLink");
+      input.value = url.href; preview.href = url.href;
+      document.getElementById("shareResult").hidden = false;
+      showToast("Read-only link created in this browser", "bi-link-45deg");
+    } catch (error) { showToast(error.message || "Could not create a share link", "bi-exclamation-circle"); }
+  }
+  async function copyShareLink() {
+    const input = document.getElementById("shareUrl");
+    try { await navigator.clipboard.writeText(input.value); showToast("Share link copied", "bi-clipboard-check"); }
+    catch (_) { input.select(); document.execCommand("copy"); showToast("Share link copied", "bi-clipboard-check"); }
+  }
+
   function renderImportReview(result, filename) {
     const incoming = result.data || {};
     const counts = {
@@ -806,7 +853,12 @@
     document.getElementById("atsScoreCard")?.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openScoreModal(); } });
     document.getElementById("savedResumesBtn")?.addEventListener("click", () => { renderResumeManager(); openModal("resumeManagerModal"); });
     bindTargetJobDescription();
-    document.getElementById("exportBtn")?.addEventListener("click", exportData);
+    document.getElementById("exportBtn")?.addEventListener("click", openExportModal);
+    document.getElementById("downloadDocxBtn")?.addEventListener("click", downloadDocx);
+    document.getElementById("downloadTextBtn")?.addEventListener("click", downloadText);
+    document.getElementById("downloadJsonBtn")?.addEventListener("click", exportData);
+    document.getElementById("createShareLinkBtn")?.addEventListener("click", createShareLink);
+    document.getElementById("copyShareLinkBtn")?.addEventListener("click", copyShareLink);
     document.getElementById("importBtn")?.addEventListener("click", () => document.getElementById("importFile")?.click());
     document.getElementById("importFile")?.addEventListener("change", e => { importData(e.target.files[0]); e.target.value = ""; });
     document.getElementById("confirmImportBtn")?.addEventListener("click", confirmImport);
