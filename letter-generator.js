@@ -5,6 +5,37 @@
   let tone = "formal";
   let lastLetter = "";
   const draftKey = "elevateLetterDraft";
+  const read = (key, fallback = null) => { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch (_) { return fallback; } };
+  const currentResume = read("elevate_resume_data", null) || read("elevateResumeData", null) || read("resumeData", null);
+  const savedResumes = window.ElevateLetterPrefill.uniqueResumes(currentResume, read("elevate_saved_resumes", []));
+  const activeJob = read("elevateActiveJob", null);
+  const resumeSelect = document.getElementById("resumeContextSelect");
+
+  function resumeLabel(resume, index) {
+    const name = window.ElevateLetterPrefill.resumeName(resume) || `Resume ${index + 1}`;
+    return resume.jobTitle ? `${name} — ${resume.jobTitle}` : name;
+  }
+
+  resumeSelect.innerHTML = savedResumes.length
+    ? savedResumes.map((resume, index) => `<option value="${index}">${resumeLabel(resume, index).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</option>`).join("")
+    : '<option value="">No saved resume available</option>';
+
+  function applyContext(notify = true) {
+    const selected = savedResumes[Number(resumeSelect.value)] || null;
+    const context = window.ElevateLetterPrefill.build(activeJob, selected);
+    if (context.name) document.getElementById("lName").value = context.name;
+    if (context.organisation) document.getElementById("lOrg").value = context.organisation;
+    if (context.role) document.getElementById("lRole").value = context.role;
+    if (context.points) document.getElementById("lPoints").value = context.points;
+    const status = document.getElementById("contextStatus");
+    if (context.hasJob && context.hasResume) status.textContent = `Imported ${context.role || "the selected role"}${context.organisation ? ` at ${context.organisation}` : ""} and the selected saved resume. Review and edit before generating.`;
+    else if (!context.hasJob && !context.hasResume) status.textContent = "No selected job or readable saved resume was found. Select a job from Job Search and save a resume first.";
+    else if (!context.hasJob) status.textContent = "Resume details imported. No selected job was found; choose one from Job Search or enter the role manually.";
+    else status.textContent = "Job details imported. No readable saved resume was found; choose or save a resume, or enter your details manually.";
+    if (notify) showToast(context.hasJob || context.hasResume ? "Available context imported" : "No saved context found", context.hasJob || context.hasResume ? "bi-file-earmark-check" : "bi-info-circle");
+  }
+
+  document.getElementById("useContextBtn").addEventListener("click", applyContext);
 
   document.querySelectorAll(".tone-btn").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -162,10 +193,9 @@ ${name}`;
 
   document.getElementById("useResumeBtn").addEventListener("click", () => {
     try {
-      const raw = localStorage.getItem("elevate_resume_data") || localStorage.getItem("elevateResumeData") || localStorage.getItem("resumeData");
-      if (!raw) { showToast("No saved resume found", "bi-info-circle"); return; }
-      const r = JSON.parse(raw);
-      const name = r.personal?.fullName || r.personalInfo?.fullName || r.name || "";
+      const r = savedResumes[Number(resumeSelect.value)] || currentResume;
+      if (!r) { showToast("No saved resume found", "bi-info-circle"); return; }
+      const name = r.fullName || r.personal?.fullName || r.personalInfo?.fullName || r.name || "";
       const summary = r.personal?.summary || r.personalInfo?.summary || r.summary || "";
       if (name) document.getElementById("lName").value = name;
       if (summary) document.getElementById("lPoints").value = summary;
@@ -188,6 +218,8 @@ ${name}`;
     document.getElementById("letterPaper").textContent = lastLetter;
     document.getElementById("letterMeta").textContent = `${lastLetter.trim().split(/\s+/).filter(Boolean).length} words`;
   }
+
+  if (activeJob || savedResumes.length) applyContext(false);
 
   document.getElementById("copyBtn").addEventListener("click", () => {
     if (!lastLetter) { showToast("Generate a letter first", "bi-exclamation-circle"); return; }

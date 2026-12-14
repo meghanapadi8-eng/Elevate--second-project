@@ -43,6 +43,16 @@
   <div class="container letter-layout">
 
     <div class="letter-form-card">
+      <section class="letter-context" aria-labelledby="letterContextHeading">
+        <div>
+          <span class="context-kicker">IMPORTED CONTEXT</span>
+          <h2 id="letterContextHeading">Selected job and resume</h2>
+          <p id="contextStatus" role="status">Choose saved context to pre-fill factual details. Every field stays editable.</p>
+        </div>
+        <label for="resumeContextSelect">Saved resume</label>
+        <select class="input" id="resumeContextSelect"><option value="">No saved resume available</option></select>
+        <button class="btn btn-outline-primary btn-sm" type="button" id="useContextBtn"><i class="bi bi-arrow-down-square"></i> Use selected job and resume</button>
+      </section>
       <div class="smart-tools">
         <button class="btn btn-outline-primary btn-sm" type="button" id="useResumeBtn"><i class="bi bi-file-earmark-person"></i> Use saved resume</button>
         <span id="resumeStatus">Optional: pull your saved resume details</span>
@@ -113,7 +123,7 @@
 </footer>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="main.js"></script><script src="js/auth.js"></script>
+<script src="main.js"></script><script src="js/auth.js"></script><script src="letter-prefill.js"></script>
 <script src="letter-generator.js"></script>
 </body>
 </html>
