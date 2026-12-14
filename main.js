@@ -107,7 +107,7 @@ document.addEventListener("DOMContentLoaded", () => {
       themeToggle.setAttribute("title", dark ? "Switch to light mode" : "Switch to dark mode");
     }
   };
-  applyTheme(savedTheme === "dark" ? "dark" : "light");
+  applyTheme(savedTheme || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   if (themeToggle) {
     themeToggle.addEventListener("click", () => {
       const next = document.body.classList.contains("theme-dark") ? "light" : "dark";
@@ -155,11 +155,12 @@ document.addEventListener("DOMContentLoaded", () => {
       ["Interview Prep","Prepare for interviews with focused questions","interview.html","bi-mic"]
     ];
     const input=palette.querySelector("#commandInput"), results=palette.querySelector("#commandResults");
+    let lastFocus=null;
     const render=(q="")=>{const filtered=items.filter(x=>(x[0]+x[1]).toLowerCase().includes(q.toLowerCase()));results.innerHTML=filtered.map((x,i)=>`<a class="command-item" href="${x[2]}"><span class="command-item-icon"><i class="bi ${x[3]}"></i></span><span><strong>${x[0]}</strong><small>${x[1]}</small></span><i class="bi bi-arrow-up-right"></i></a>`).join("")||'<div class="command-empty">No matching tool found.</div>';};
-    const open=()=>{palette.classList.add("show");render();setTimeout(()=>input.focus(),30);};
-    const close=()=>{palette.classList.remove("show");};
+    const open=()=>{lastFocus=document.activeElement;palette.classList.add("show");render();setTimeout(()=>input.focus(),30);};
+    const close=()=>{palette.classList.remove("show");if(lastFocus?.focus)lastFocus.focus();};
     render();
-    document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();open();} else if(e.key==="/" && !/[input|textarea|select]/i.test(e.target.tagName)){e.preventDefault();open();} else if(e.key==="Escape") close();});
+    document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();open();} else if(e.key==="/" && !/[input|textarea|select]/i.test(e.target.tagName)){e.preventDefault();open();} else if(e.key==="Escape"&&palette.classList.contains("show")){e.preventDefault();close();} else if(e.key==="Tab"&&palette.classList.contains("show")){const focusable=[...palette.querySelectorAll('input,a[href],button:not([disabled])')].filter(el=>el.offsetParent!==null);const first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}});
     palette.querySelector(".command-backdrop").addEventListener("click",close);
     input.addEventListener("input",()=>render(input.value));
   }
