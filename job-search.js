@@ -70,6 +70,13 @@
     return String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
   }
 
+  function safeExternalUrl(value) {
+    try {
+      const url = new URL(String(value || ""), location.href);
+      return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+    } catch (_) { return ""; }
+  }
+
   function formatPosted(value) {
     if (!value) return "Date not listed";
     const d = new Date(value);
@@ -131,7 +138,8 @@
       card.querySelector(".apply-btn").addEventListener("click", () => {
         trackApplication(job, "Applied");
         showToast(`Application tracked for ${job.title}`, "bi-kanban");
-        if (job.url) window.open(job.url, "_blank", "noopener"); else window.open(`https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(job.title)}`, "_blank", "noopener");
+        const destination = safeExternalUrl(job.url) || `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(job.title)}`;
+        window.open(destination, "_blank", "noopener,noreferrer");
       });
       const tracked = applicationFor(job);
       if (tracked) {
@@ -235,7 +243,8 @@
     const modal = document.getElementById("jobDetailsModal");
     document.getElementById("jobModalTitle").textContent = job.title;
     const description = escapeHtml(job.description || "No description was provided by the job source.");
-    const sourceLink = job.url ? `<a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="${escapeHtml(job.url)}">View full listing <i class="bi bi-box-arrow-up-right"></i></a>` : "";
+    const jobUrl = safeExternalUrl(job.url);
+    const sourceLink = jobUrl ? `<a class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer" href="${escapeHtml(jobUrl)}">View full listing <i class="bi bi-box-arrow-up-right"></i></a>` : "";
     document.getElementById("jobModalBody").innerHTML = `
       <div class="job-detail-head"><strong>${escapeHtml(job.company)}</strong><span>${escapeHtml(cap(job.location))} · ${escapeHtml((job.type || "other").replace("-", " "))}</span></div>
       <div class="job-detail-grid"><div><small>Compensation</small><strong>${escapeHtml(job.salary || "Not listed")}</strong></div><div><small>Posted</small><strong>${escapeHtml(formatPosted(job.posted))}</strong></div><div><small>Match</small><strong>${getJobMatch(job) ? getJobMatch(job)+"%" : "Build a resume"}</strong></div></div>

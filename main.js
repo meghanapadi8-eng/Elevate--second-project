@@ -177,7 +177,12 @@ function showToast(message, icon = "bi-check-circle-fill") {
     toast.className = "toast";
     document.body.appendChild(toast);
   }
-  toast.innerHTML = `<i class="bi ${icon}"></i><span>${message}</span>`;
+  toast.replaceChildren();
+  const iconElement = document.createElement("i");
+  iconElement.className = `bi ${String(icon).replace(/[^a-z0-9 -]/gi, "")}`;
+  const text = document.createElement("span");
+  text.textContent = String(message ?? "");
+  toast.append(iconElement, text);
   toast.classList.add("show");
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => toast.classList.remove("show"), 2600);
