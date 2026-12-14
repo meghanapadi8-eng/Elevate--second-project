@@ -169,6 +169,16 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".current-year").forEach(el => el.textContent = new Date().getFullYear());
 });
 
+/* Keep the shell usable during brief network interruptions. Registration is
+   deliberately non-blocking and never delays the first render. */
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("service-worker.js").catch(() => {
+      // Offline support is an enhancement; the online application still works.
+    });
+  });
+}
+
 /* Global toast helper, available to every page script */
 function showToast(message, icon = "bi-check-circle-fill") {
   let toast = document.querySelector(".toast");

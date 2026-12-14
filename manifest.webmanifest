@@ -1,0 +1,11 @@
+{
+  "name": "Elevate Career Platform",
+  "short_name": "Elevate",
+  "description": "Resume, job search and career planning tools.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f5ff",
+  "theme_color": "#5b5bd6",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
