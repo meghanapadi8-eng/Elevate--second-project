@@ -1,9 +1,32 @@
-(() => {
+async function initWorkspace() {
   const get=(k,f=null)=>{try{return JSON.parse(localStorage.getItem(k)||'null')??f}catch{return f}};
   const signed=()=>!!window.ElevateAuth?.token();
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const job=get('elevateActiveJob',null); let resume=get('elevate_resume_data',null); let tailoredResume=null; let coverLetter='';
   const toast=(msg)=>{const el=document.querySelector('#workspaceToast .toast-body');if(el){el.textContent=msg;bootstrap.Toast.getOrCreateInstance(document.getElementById('workspaceToast')).show()}};
+  const keywordTools=window.ElevateKeywordTailoring;
+  const resumePreview=document.getElementById('resumePreview');
+  const keywordPanel=document.createElement('section');
+  keywordPanel.className='keyword-analysis';keywordPanel.setAttribute('aria-labelledby','keywordHeading');
+  keywordPanel.innerHTML='<div class="keyword-head"><div><span class="workspace-kicker">JOB DESCRIPTION MATCH</span><h3 id="keywordHeading">Keywords in this role</h3></div><strong id="keywordCoverage">—</strong></div><p id="keywordState" class="keyword-state"></p><div id="keywordResults" class="d-none"><div class="keyword-group"><h4><i class="bi bi-check-circle"></i> Matched</h4><div id="matchedKeywords" class="keyword-list"></div></div><div class="keyword-group"><h4><i class="bi bi-plus-circle"></i> Missing from resume</h4><p class="keyword-help">Add only skills you genuinely have and can support with evidence.</p><div id="missingKeywords" class="keyword-list"></div></div></div>';
+  resumePreview.before(keywordPanel);
+  function renderKeywords(){
+    const state=document.getElementById('keywordState'),results=document.getElementById('keywordResults'),coverage=document.getElementById('keywordCoverage');
+    if(!resume){state.textContent='Build or open a resume to compare it with this job.';results.classList.add('d-none');coverage.textContent='—';return;}
+    if(!String(job.description||'').trim()){state.textContent='This job listing does not include a description to analyze.';results.classList.add('d-none');coverage.textContent='—';return;}
+    const analysis=keywordTools.compare(resume,job.description);state.textContent=`${analysis.matched.length} of ${analysis.keywords.length} relevant keywords found in your resume.`;coverage.textContent=`${analysis.coverage}%`;results.classList.remove('d-none');
+    document.getElementById('matchedKeywords').innerHTML=analysis.matched.length?analysis.matched.map(skill=>`<span class="keyword-chip">${esc(skill)}</span>`).join(''):'<span class="keyword-empty">No matches yet.</span>';
+    document.getElementById('missingKeywords').innerHTML=analysis.missing.length?analysis.missing.map(skill=>`<span class="keyword-chip missing"><span>${esc(skill)}</span><button type="button" data-add-skill="${esc(skill)}" aria-label="Add ${esc(skill)} to resume"><i class="bi bi-plus"></i> Add</button></span>`).join(''):'<span class="keyword-empty">No missing keywords detected.</span>';
+  }
+  async function addMissingSkill(skill){
+    resume=get('elevate_resume_data',null);if(!resume){toast('Build or open a resume first.');renderKeywords();return;}
+    const update=keywordTools.addSkill(resume.skills,skill);if(!update.added){toast(`${skill} is already in your resume.`);renderKeywords();return;}
+    resume={...resume,skills:update.skills};localStorage.setItem('elevate_resume_data',JSON.stringify(resume));
+    const saved=get('elevate_saved_resumes',[]);if(Array.isArray(saved)){const index=saved.findIndex(item=>item?.id&&item.id===resume.id);if(index>=0){saved[index]={...saved[index],skills:update.skills};localStorage.setItem('elevate_saved_resumes',JSON.stringify(saved));}}
+    if(signed()&&resume.serverId)try{await api(`/resumes/${encodeURIComponent(resume.serverId)}`,{method:'PUT',body:JSON.stringify({name:resume.fullName||'Untitled Resume',data:resume})});}catch(e){toast(`${skill} added locally; cloud sync failed.`);renderKeywords();return;}
+    toast(`${skill} added to your resume.`);renderKeywords();
+  }
+  keywordPanel.addEventListener('click',event=>{const button=event.target.closest('[data-add-skill]');if(button)addMissingSkill(button.dataset.addSkill);});
   async function api(path,opt){if(!signed())return null;const r=await window.ElevateAuth.request(path,opt);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Request failed');return d;}
   if(!job){location.href='job-search.html';return;}
   document.title=`${job.title||'Application'} | Elevate`;
@@ -23,5 +46,6 @@
   document.getElementById('tailorBtn').addEventListener('click',tailor);document.getElementById('letterBtn').addEventListener('click',generateLetter);document.getElementById('trackBtn').addEventListener('click',track);
   const existing=get('elevateApplication_'+jobKey(),null);if(existing){document.getElementById('appStatus').value=existing.status||'Applied';document.getElementById('followUp').value=existing.followUpDate||'';document.getElementById('notes').value=existing.notes||'';setStatus('trackStatus','Tracked',true)}
   const savedLetter=get('elevateActiveCoverLetter',null);if(savedLetter?.jobKey===jobKey()){coverLetter=savedLetter.text;document.getElementById('letterPreview').classList.remove('d-none');document.getElementById('letterPreview').textContent=coverLetter;setStatus('letterStatus','Ready',true)}
-  if(!signed())document.getElementById('signinNotice').classList.remove('d-none');check();
-})();
+  if(!signed())document.getElementById('signinNotice').classList.remove('d-none');check();renderKeywords();
+}
+import('./keyword-tailoring.js').then(initWorkspace).catch(()=>{document.getElementById('resumeStatus').textContent='Keyword analysis unavailable';});
