@@ -722,29 +722,16 @@
     if (!state.fullName.trim()) { showToast("Add your name before downloading", "bi-exclamation-circle"); activateTab("personal"); return; }
     const button = document.getElementById("downloadBtn");
     const paper = document.getElementById("resumePaper");
-    if (!window.html2canvas || !window.jspdf) { showToast("PDF tools could not be loaded. Check your internet connection.", "bi-exclamation-circle"); return; }
     const original = button.innerHTML;
     try {
       button.disabled = true;
-      button.innerHTML = '<i class="bi bi-hourglass-split"></i> Creating PDF...';
-      const canvas = await window.html2canvas(paper, { scale: 2, useCORS: true, backgroundColor: "#fff", logging: false, scrollX: 0, scrollY: -window.scrollY, windowWidth: paper.scrollWidth, windowHeight: paper.scrollHeight });
-      const { jsPDF } = window.jspdf;
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-      const pageWidth = 210, pageHeight = 297, margin = 10, contentWidth = pageWidth - margin * 2, contentHeight = pageHeight - margin * 2;
-      const pxPerMm = canvas.width / contentWidth, pageCanvasHeight = Math.floor(contentHeight * pxPerMm);
-      let sourceY = 0, pageNumber = 0;
-      while (sourceY < canvas.height) {
-        const sliceHeight = Math.min(pageCanvasHeight, canvas.height - sourceY);
-        const pageCanvas = document.createElement("canvas"); pageCanvas.width = canvas.width; pageCanvas.height = sliceHeight;
-        const ctx = pageCanvas.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-        ctx.drawImage(canvas, 0, sourceY, canvas.width, sliceHeight, 0, 0, pageCanvas.width, sliceHeight);
-        if (pageNumber > 0) pdf.addPage();
-        pdf.addImage(pageCanvas.toDataURL("image/jpeg", 0.95), "JPEG", margin, margin, contentWidth, sliceHeight / pxPerMm, undefined, "FAST");
-        sourceY += sliceHeight; pageNumber++;
-      }
-      const name = state.fullName.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "resume";
-      pdf.save(`${name}-resume.pdf`);
-      showToast("PDF downloaded successfully", "bi-check-circle");
+      button.innerHTML = '<i class="bi bi-printer"></i> Opening print preview...';
+      const printWindow = window.open("", "_blank");
+      if (!printWindow) throw new Error("Allow pop-ups to open the PDF print preview.");
+      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(state.fullName)} - Resume</title><link rel="stylesheet" href="${new URL('main.css', location.href)}"><link rel="stylesheet" href="${new URL('resume-builder.css', location.href)}"><style>@page{size:A4;margin:0}body{margin:0;background:#fff}.resume-paper{box-shadow:none!important;margin:0!important;min-height:297mm!important;width:210mm!important}@media print{.resume-paper{break-after:auto}}</style></head><body>${paper.outerHTML}</body></html>`);
+      printWindow.document.close();
+      printWindow.addEventListener("load", () => { printWindow.focus(); printWindow.print(); }, { once: true });
+      showToast("Choose Save as PDF. Text will remain selectable and ATS-readable.", "bi-file-earmark-pdf");
     } catch (error) { console.error("PDF generation failed:", error); showToast("Could not create the PDF. Please try again.", "bi-exclamation-circle"); }
     finally { button.disabled = false; button.innerHTML = original; }
   }
