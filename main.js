@@ -54,7 +54,18 @@ document.addEventListener("DOMContentLoaded", () => {
   /* Highlight active nav link based on current page */
   const current = currentPage;
   document.querySelectorAll(".nav-links a[data-page]").forEach(a => {
-    if (a.dataset.page === current) a.classList.add("active");
+    if (a.dataset.page === current) {
+      a.classList.add("active");
+      a.setAttribute("aria-current", "page");
+    }
+  });
+
+  /* Keep form controls understandable when older pages use visual-only labels. */
+  document.querySelectorAll("label:not([for])").forEach(label => {
+    const control = label.parentElement?.querySelector("input:not([type=hidden]), select, textarea");
+    if (control?.id && !control.hasAttribute("aria-label") && !control.hasAttribute("aria-labelledby")) {
+      label.htmlFor = control.id;
+    }
   });
 
   /* Header shadow on scroll */
@@ -165,6 +176,20 @@ document.addEventListener("DOMContentLoaded", () => {
     input.addEventListener("input",()=>render(input.value));
   }
 
+  /* A short, dismissible first-run orientation. It never blocks the product. */
+  const tourKey = "elevate-onboarding-complete";
+  if (!localStorage.getItem(tourKey) && !document.querySelector(".onboarding-card")) {
+    const tour = document.createElement("section");
+    tour.className = "onboarding-card";
+    tour.setAttribute("aria-labelledby", "onboardingTitle");
+    tour.innerHTML = `<div><span class="onboarding-kicker">WELCOME TO ELEVATE</span><h2 id="onboardingTitle">Your career workspace, in three steps</h2><ol><li>Build or import your resume.</li><li>Find a role and tailor your application.</li><li>Track follow-ups and prepare for interviews.</li></ol></div><div class="onboarding-actions"><a class="btn btn-primary btn-sm" href="resume-builder.html">Start with my resume</a><button class="btn btn-outline-primary btn-sm" type="button" data-dismiss-onboarding>Got it</button></div>`;
+    (document.querySelector("main") || document.body).prepend(tour);
+    tour.querySelector("[data-dismiss-onboarding]").addEventListener("click", () => {
+      localStorage.setItem(tourKey, "true");
+      tour.remove();
+    });
+  }
+
   /* Footer year */
   document.querySelectorAll(".current-year").forEach(el => el.textContent = new Date().getFullYear());
 });
@@ -185,6 +210,9 @@ function showToast(message, icon = "bi-check-circle-fill") {
   if (!toast) {
     toast = document.createElement("div");
     toast.className = "toast";
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.setAttribute("aria-atomic", "true");
     document.body.appendChild(toast);
   }
   toast.replaceChildren();
