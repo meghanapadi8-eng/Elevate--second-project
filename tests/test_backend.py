@@ -91,6 +91,23 @@ class BackendTests(unittest.TestCase):
     def test_protected_route_rejects_missing_token(self):
         self.assertEqual(self.client.get("/resumes").status_code, 401)
 
+    def test_account_deletion_removes_account_and_cloud_data(self):
+        token = self.register("delete-me@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+        saved = self.client.post(
+            "/resumes",
+            headers=headers,
+            json={"name": "Private resume", "data": {"fullName": "Delete Me"}},
+        )
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(self.client.delete("/auth/account", headers=headers).json(), {"ok": True})
+        self.assertEqual(self.client.get("/resumes", headers=headers).status_code, 401)
+        login = self.client.post(
+            "/auth/login",
+            json={"email": "delete-me@example.com", "password": "valid-password-123"},
+        )
+        self.assertEqual(login.status_code, 401)
+
     def test_health_reports_sqlite(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)

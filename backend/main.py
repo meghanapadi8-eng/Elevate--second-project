@@ -403,6 +403,17 @@ def logout(user: dict[str, Any] = Depends(current_user)):
     return {"ok": True}
 
 
+@app.delete("/auth/account")
+def delete_account(request: Request, user: dict[str, Any] = Depends(current_user)):
+    """Permanently remove the authenticated account and its dependent data."""
+    rate_limit(request, "delete-account", 5, 3600)
+    with database() as db:
+        result = db.execute("DELETE FROM users WHERE id=?", (user["id"],))
+    if not result.rowcount:
+        raise HTTPException(404, "Account not found.")
+    return {"ok": True}
+
+
 @app.get("/auth/me")
 def get_me(user: dict[str, Any] = Depends(current_user)):
     return {"user": user_view(user)}
