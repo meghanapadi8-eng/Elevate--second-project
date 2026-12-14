@@ -158,7 +158,7 @@
     document.getElementById("matchFill").style.width = `${fit}%`;
     const careerData = { title: r.title, roles: r.roles, skills: r.skills, fit, savedAt: Date.now() };
     localStorage.setItem("elevateCareerResult", JSON.stringify(careerData));
-    if(window.ElevateAuth?.token()) window.ElevateAuth.request('/career',{method:'POST',body:JSON.stringify({data:careerData})}).catch(()=>{});
+    if(window.ElevateAuth?.token()) window.ElevateAuth.request('/career',{method:'POST',body:JSON.stringify({data:careerData})}).then(async response=>{if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Cloud sync failed.')}}).catch(()=>showToast('Results saved in this browser, but cloud sync failed.','bi-cloud-slash'));
     document.getElementById("resultJobsBtn").href = `job-search.html?role=${encodeURIComponent(r.roles[0])}`;
   }
 
