@@ -23,7 +23,21 @@ document.addEventListener("DOMContentLoaded", () => {
   footer.innerHTML = `<div class="container"><div class="footer-grid"><div class="footer-brand"><a href="index.html" class="brand" style="color:#fff"><span class="brand-mark"><i class="bi bi-rocket-takeoff-fill"></i></span> Elevate</a><p>Build your resume. Discover opportunities. Elevate your career.</p><div class="social-row"><a href="https://github.com/meghanapadi8-eng/Elevate--second-project" target="_blank" rel="noopener noreferrer" aria-label="Elevate on GitHub"><i class="bi bi-github"></i></a></div></div><div><h5>Tools</h5><ul><li><a href="resume-builder.html">Resume Builder</a></li><li><a href="career-advisor.html">Career Advisor</a></li><li><a href="job-search.html">Job Search</a></li><li><a href="application-tracker.html">Applications</a></li></ul></div><div><h5>Company</h5><ul><li><a href="index.html#about">About</a></li><li><a href="index.html#features">Features</a></li><li><a href="index.html#how-it-works">How it works</a></li></ul></div><div><h5>Support</h5><ul><li><a href="https://github.com/meghanapadi8-eng/Elevate--second-project/issues" target="_blank" rel="noopener noreferrer">Help</a></li><li><a href="privacy.html">Privacy Policy</a></li><li><a href="terms.html">Terms of Service</a></li></ul></div></div><div class="footer-bottom"><span>&copy; <span class="current-year"></span> Elevate. All rights reserved.</span><span>Your career data stays under your control.</span></div></div>`;
 
   /* Accessibility: keyboard-friendly skip link */
-  const main = document.querySelector("main, #home");
+  let main = document.querySelector("main, #home");
+  if (!main) {
+    const firstSection = document.querySelector("body > section");
+    if (firstSection) {
+      main = document.createElement("main");
+      firstSection.before(main);
+      let node = firstSection;
+      while (node && node !== footer) {
+        const next = node.nextSibling;
+        if (node.nodeType === Node.ELEMENT_NODE && !node.matches("section")) break;
+        main.appendChild(node);
+        node = next;
+      }
+    }
+  }
   if (main && !document.querySelector(".skip-link")) {
     if (!main.id) main.id = "main-content";
     const skip = document.createElement("a");
