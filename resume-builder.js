@@ -30,6 +30,7 @@
   let activeTab = "personal";
   let score = 0;
   let syncTimer = null;
+  let pendingImport = null;
   const isSignedIn = () => !!window.ElevateAuth?.token();
   async function apiJSON(path, options={}) {
     if (!isSignedIn()) return null;
@@ -684,21 +685,54 @@
     showToast("Resume data exported", "bi-download");
   }
 
-  function importData(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(reader.result);
-        const incoming = parsed.resume || parsed;
-        if (!incoming || typeof incoming !== "object") throw new Error("Invalid file");
-        state = normalizeState(incoming);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        initAll();
-        showToast("Resume imported successfully", "bi-upload");
-      } catch (_) { showToast("That file is not a valid Elevate resume", "bi-exclamation-circle"); }
+  function renderImportReview(result, filename) {
+    const incoming = result.data || {};
+    const counts = {
+      Experience: Array.isArray(incoming.experience) ? incoming.experience.length : 0,
+      Education: Array.isArray(incoming.education) ? incoming.education.length : 0,
+      Skills: Array.isArray(incoming.skills) ? incoming.skills.length : 0,
+      Projects: Array.isArray(incoming.projects) ? incoming.projects.length : 0
     };
-    reader.readAsText(file);
+    const warnings = (result.warnings || []).map(item => typeof item === "string" ? item : item.message).filter(Boolean);
+    document.getElementById("importReviewBody").innerHTML = `<div class="import-review-source"><i class="bi bi-file-earmark-text"></i><div><strong>${esc(filename)}</strong><span>${esc(result.source)} · parsed locally in your browser</span></div></div>${warnings.length ? `<div class="import-review-warning" role="status"><i class="bi bi-exclamation-triangle"></i><span>${warnings.map(esc).join(" ")}</span></div>` : ""}<dl class="import-review-grid"><div><dt>Name</dt><dd>${esc(incoming.fullName || "Not found")}</dd></div><div><dt>Target role</dt><dd>${esc(incoming.jobTitle || "Not found")}</dd></div><div><dt>Email</dt><dd>${esc(incoming.email || "Not found")}</dd></div><div><dt>Phone</dt><dd>${esc(incoming.phone || "Not found")}</dd></div>${Object.entries(counts).map(([label, count]) => `<div><dt>${label}</dt><dd>${count} found</dd></div>`).join("")}</dl><p class="import-review-note">Automatic extraction can miss formatting or place text in the wrong field. After importing, review every section before applying.</p>`;
+    pendingImport = result;
+    openModal("importReviewModal");
+  }
+
+  async function importData(file) {
+    if (!file) return;
+    const button = document.getElementById("importBtn");
+    const original = button?.innerHTML;
+    try {
+      if (!window.ElevateResumeImport) throw new Error("The resume importer did not load. Refresh and try again.");
+      if (button) { button.disabled = true; button.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Reading…'; }
+      if (window.pdfjsLib?.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+      const result = await window.ElevateResumeImport.parseFile(file, { mammoth: window.mammoth, pdfjsLib: window.pdfjsLib });
+      renderImportReview(result, file.name);
+    } catch (error) {
+      showToast(error instanceof SyntaxError ? "That JSON file is not a valid Elevate resume" : (error.message || "That resume could not be imported"), "bi-exclamation-circle");
+    } finally {
+      if (button) { button.disabled = false; button.innerHTML = original; }
+    }
+  }
+
+  function confirmImport() {
+    if (!pendingImport?.data) return;
+    const incoming = pendingImport.data;
+    const isJson = pendingImport.source === "Elevate JSON";
+    state = normalizeState(isJson ? incoming : {
+      ...incoming,
+      id: createId(),
+      template: state.template,
+      targetJobDescription: state.targetJobDescription,
+      sectionOrder: state.sectionOrder,
+      sectionVisibility: state.sectionVisibility
+    });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    pendingImport = null;
+    closeModal("importReviewModal");
+    initAll();
+    showToast("Resume imported. Review each section before applying.", "bi-upload");
   }
 
   /* ---------------- Resume manager ---------------- */
@@ -775,6 +809,7 @@
     document.getElementById("exportBtn")?.addEventListener("click", exportData);
     document.getElementById("importBtn")?.addEventListener("click", () => document.getElementById("importFile")?.click());
     document.getElementById("importFile")?.addEventListener("change", e => { importData(e.target.files[0]); e.target.value = ""; });
+    document.getElementById("confirmImportBtn")?.addEventListener("click", confirmImport);
     document.querySelectorAll("[data-close-modal]").forEach(btn => btn.addEventListener("click", () => closeModal(btn.dataset.closeModal)));
     document.querySelectorAll(".modal-backdrop").forEach(backdrop => backdrop.addEventListener("click", e => { if (e.target === backdrop) closeModal(backdrop.parentElement.id); }));
     document.addEventListener("keydown", e => {
