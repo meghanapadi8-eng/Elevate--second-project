@@ -73,10 +73,10 @@
       </div>
     </div>
 
-    <div class="mobile-builder-switch" role="tablist" aria-label="Resume builder view"><button type="button" class="active" data-builder-view="editor" role="tab" aria-selected="true">Editor</button><button type="button" data-builder-view="preview" role="tab" aria-selected="false">Preview</button></div>
+    <div class="mobile-builder-switch" role="tablist" aria-label="Resume builder view"><button type="button" id="editorViewTab" class="active" data-builder-view="editor" role="tab" aria-selected="true" aria-controls="editorView">Editor</button><button type="button" id="previewViewTab" data-builder-view="preview" role="tab" aria-selected="false" aria-controls="previewView" tabindex="-1">Preview</button></div>
     <div class="builder-layout" data-mobile-view="editor">
       <!-- FORM PANEL -->
-      <div class="builder-panel">
+      <div class="builder-panel" id="editorView" role="tabpanel" aria-labelledby="editorViewTab">
         <div class="panel-heading">
           <div><span class="eyebrow-small">STEP-BY-STEP</span><h3>Resume content</h3></div>
           <span class="progress-pill" id="builderProgress">0% complete</span>
@@ -148,7 +148,7 @@
       </div>
 
       <!-- PREVIEW PANEL -->
-      <div class="preview-panel">
+      <div class="preview-panel" id="previewView" role="tabpanel" aria-labelledby="previewViewTab">
         <div class="preview-toolbar">
           <div><span class="live-dot"></span><strong>Live Preview</strong><span class="preview-meta">A4 · ATS-friendly</span></div>
           <span class="autosave-note" id="autosaveNote">All changes saved automatically</span>

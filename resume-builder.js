@@ -737,8 +737,27 @@
   }
 
   /* ---------------- Modals / actions ---------------- */
-  function openModal(id) { const modal = document.getElementById(id); if (modal) { modal.classList.add("open"); modal.setAttribute("aria-hidden", "false"); } }
-  function closeModal(id) { const modal = document.getElementById(id); if (modal) { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); } }
+  function modalFocusable(modal) {
+    return [...modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter(element => element.offsetParent !== null);
+  }
+  function openModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal._returnFocus = document.activeElement;
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+    document.body.classList.add("modal-open");
+    requestAnimationFrame(() => (modalFocusable(modal)[0] || modal.querySelector('[role="dialog"]'))?.focus());
+  }
+  function closeModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+    if (!document.querySelector(".modal.open")) document.body.classList.remove("modal-open");
+    modal._returnFocus?.focus?.();
+  }
 
   function bindActions() {
     document.getElementById("clearBtn")?.addEventListener("click", () => {
@@ -758,18 +777,38 @@
     document.getElementById("importFile")?.addEventListener("change", e => { importData(e.target.files[0]); e.target.value = ""; });
     document.querySelectorAll("[data-close-modal]").forEach(btn => btn.addEventListener("click", () => closeModal(btn.dataset.closeModal)));
     document.querySelectorAll(".modal-backdrop").forEach(backdrop => backdrop.addEventListener("click", e => { if (e.target === backdrop) closeModal(backdrop.parentElement.id); }));
-    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.open").forEach(m => closeModal(m.id)); });
+    document.addEventListener("keydown", e => {
+      const modal = document.querySelector(".modal.open");
+      if (!modal) return;
+      if (e.key === "Escape") { e.preventDefault(); closeModal(modal.id); return; }
+      if (e.key !== "Tab") return;
+      const focusable = modalFocusable(modal);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
   }
 
   function bindMobileView() {
     const layout = document.querySelector(".builder-layout");
     const buttons = document.querySelectorAll("[data-builder-view]");
-    buttons.forEach(button => button.addEventListener("click", () => {
+    const activateView = button => {
       const view = button.dataset.builderView;
       layout.dataset.mobileView = view;
-      buttons.forEach(item => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); });
+      buttons.forEach(item => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); item.tabIndex = active ? 0 : -1; });
       document.querySelector(view === "preview" ? ".preview-panel" : ".builder-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }));
+    };
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => activateView(button));
+      button.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const targetIndex = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[targetIndex].focus();
+        activateView(buttons[targetIndex]);
+      });
+    });
   }
 
   function initAll() {
