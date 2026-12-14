@@ -761,6 +761,17 @@
     document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.open").forEach(m => closeModal(m.id)); });
   }
 
+  function bindMobileView() {
+    const layout = document.querySelector(".builder-layout");
+    const buttons = document.querySelectorAll("[data-builder-view]");
+    buttons.forEach(button => button.addEventListener("click", () => {
+      const view = button.dataset.builderView;
+      layout.dataset.mobileView = view;
+      buttons.forEach(item => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); });
+      document.querySelector(view === "preview" ? ".preview-panel" : ".builder-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+  }
+
   function initAll() {
     bindProfileSync();
     bindSimpleFields();
@@ -784,6 +795,6 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    bindTabs(); bindAddButtons(); bindSkills(); bindQuickSkills(); bindTemplateSwitch(); bindActions(); bindAiButtons(); initAll();
+    bindTabs(); bindAddButtons(); bindSkills(); bindQuickSkills(); bindTemplateSwitch(); bindActions(); bindMobileView(); bindAiButtons(); initAll();
   });
 })();
