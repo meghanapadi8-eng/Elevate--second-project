@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /launch-center.html
+Disallow: /security.html
+
+Sitemap: https://melevate.netlify.app/sitemap.xml
