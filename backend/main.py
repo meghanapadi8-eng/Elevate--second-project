@@ -27,6 +27,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from backend.job_providers import search_jobs
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1294,6 +1296,7 @@ def fetch_json(url: str, params: dict[str, Any] | None = None) -> tuple[dict[str
 @app.get("/job-search")
 def job_search(request: Request, what: str = "", where: str = "", type: str = "", page: int = 1, limit: int = 20):
     rate_limit(request, "job-search", 60, 3600)
+    return search_jobs(fetch_json, what, where, type, page, limit)
     app_id, app_key = os.getenv("ADZUNA_APP_ID", "").strip(), os.getenv("ADZUNA_APP_KEY", "").strip()
     if not app_id or not app_key:
         page, limit = max(1, min(50, page)), max(1, min(20, limit))

@@ -278,13 +278,24 @@
         }
         throw new Error(data.error || `The jobs service returned an error (${response.status}).`);
       }
-      const sourceUrl = data.sourceUrl === "https://himalayas.app" || data.sourceUrl === "https://www.adzuna.com/"
-        ? data.sourceUrl
-        : "https://himalayas.app";
-      jobs = Array.isArray(data.jobs) ? data.jobs.map(job => ({...job, source:job.source || data.provider, sourceUrl})) : [];
+      const allowedSourceUrls = new Set(["https://himalayas.app", "https://www.adzuna.co.in/"]);
+      const providers = Array.isArray(data.providers) ? data.providers.filter(item => allowedSourceUrls.has(item.sourceUrl)) : [];
+      jobs = Array.isArray(data.jobs) ? data.jobs.map(job => ({
+        ...job,
+        source: job.source || data.provider,
+        sourceUrl: allowedSourceUrls.has(job.sourceUrl) ? job.sourceUrl : "https://himalayas.app"
+      })) : [];
       const sourceLink = jobSourceNotice.querySelector("a");
-      sourceLink.href = sourceUrl;
-      sourceLink.textContent = data.provider || "Himalayas";
+      sourceLink.href = providers[0]?.sourceUrl || "https://himalayas.app";
+      sourceLink.textContent = providers.map(item => item.name).join(" + ") || data.provider || "Himalayas";
+      const providerErrors = Array.isArray(data.providerErrors) ? data.providerErrors : [];
+      const noticeText = jobSourceNotice.firstChild;
+      if (noticeText) noticeText.textContent = data.partial
+        ? "Some job sources are temporarily unavailable; showing results from "
+        : "Live job listings are provided by ";
+      jobSourceNotice.classList.toggle("alert-warning", Boolean(data.partial));
+      jobSourceNotice.classList.toggle("alert-info", !data.partial);
+      jobSourceNotice.title = providerErrors.map(item => `${item.provider}: ${item.message}`).join("\n");
       jobSourceNotice.classList.toggle("d-none", !data.provider || showingSaved || showingApplications);
       render(jobs);
     } catch (error) {
