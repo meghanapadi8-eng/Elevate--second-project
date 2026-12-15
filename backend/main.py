@@ -25,7 +25,7 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +53,8 @@ DB_PATH = Path(os.getenv("ELEVATE_SQLITE_PATH", str(ROOT / "data" / "elevate.sql
 IS_PRODUCTION = os.getenv("ELEVATE_ENV", "development").lower() == "production"
 JWT_SECRET = os.getenv("ELEVATE_JWT_SECRET", "" if IS_PRODUCTION else "Elevate_Local_2026_7fK9mP2xQ8vR4nL6").strip()
 TOKEN_TTL = 12 * 60 * 60
+OAUTH_STATE_TTL = 10 * 60
+OAUTH_EXCHANGE_TTL = 5 * 60
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.6-luna").strip()
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -152,6 +154,33 @@ def initialize_database() -> None:
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                 token_hash TEXT NOT NULL UNIQUE,
                 expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_identities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                provider_subject TEXT NOT NULL,
+                provider_email TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(provider, provider_subject),
+                UNIQUE(user_id, provider)
+            );
+            CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
+            CREATE TABLE IF NOT EXISTS oauth_attempts (
+                state_hash TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                code_verifier TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS oauth_exchanges (
+                code_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
             """
@@ -340,6 +369,50 @@ def valid_email(value: Any) -> str:
     return email
 
 
+def google_oauth_config() -> dict[str, str] | None:
+    client_id = os.getenv("ELEVATE_GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("ELEVATE_GOOGLE_CLIENT_SECRET", "").strip()
+    redirect_uri = os.getenv("ELEVATE_GOOGLE_REDIRECT_URI", "").strip()
+    frontend_url = os.getenv("ELEVATE_BASE_URL", "").strip().rstrip("/")
+    if not all((client_id, client_secret, redirect_uri, frontend_url)):
+        return None
+    redirect = urlparse(redirect_uri)
+    frontend = urlparse(frontend_url)
+    allowed_scheme = "https" if IS_PRODUCTION else ("http", "https")
+    if redirect.scheme not in allowed_scheme or frontend.scheme not in allowed_scheme or not redirect.netloc or not frontend.netloc:
+        return None
+    return {"client_id": client_id, "client_secret": client_secret, "redirect_uri": redirect_uri, "frontend_url": frontend_url}
+
+
+def oauth_fragment_redirect(config: dict[str, str], page: str = "login.html", **values: str) -> RedirectResponse:
+    fragment = "&".join(f"{quote(key)}={quote(value)}" for key, value in values.items())
+    return RedirectResponse(f"{config['frontend_url']}/{page}#{fragment}", status_code=303)
+
+
+def google_claims(id_token: str, client_id: str) -> dict[str, Any]:
+    """Validate a Google ID token through Google's tokeninfo endpoint."""
+    try:
+        response = httpx.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": id_token}, timeout=10)
+        response.raise_for_status()
+        claims = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Google could not verify this sign-in. Please try again.") from None
+    if claims.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
+        raise HTTPException(401, "Google returned an invalid token issuer.")
+    if claims.get("aud") != client_id:
+        raise HTTPException(401, "Google returned a token for a different application.")
+    if str(claims.get("email_verified", "")).lower() != "true":
+        raise HTTPException(401, "Your Google email must be verified.")
+    try:
+        if int(claims.get("exp", 0)) <= int(time.time()):
+            raise HTTPException(401, "Google sign-in expired. Please try again.")
+    except (TypeError, ValueError):
+        raise HTTPException(401, "Google returned an invalid token.") from None
+    if not str(claims.get("sub", "")).strip():
+        raise HTTPException(401, "Google returned an invalid account identifier.")
+    return claims
+
+
 @app.get("/health")
 def health():
     with database() as db:
@@ -417,6 +490,155 @@ def delete_account(request: Request, user: dict[str, Any] = Depends(current_user
 @app.get("/auth/me")
 def get_me(user: dict[str, Any] = Depends(current_user)):
     return {"user": user_view(user)}
+
+
+@app.get("/auth/google/status")
+def google_status():
+    return {"enabled": google_oauth_config() is not None}
+
+
+@app.post("/auth/google/start")
+def google_start(data: dict[str, Any], request: Request, authorization: str | None = Header(default=None)):
+    rate_limit(request, "google-oauth-start", 20, 900)
+    config = google_oauth_config()
+    if not config:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    mode = str(data.get("mode") or "login").lower()
+    if mode not in ("login", "link"):
+        raise HTTPException(400, "Invalid Google sign-in mode.")
+    user_id = None
+    if mode == "link":
+        user_id = current_user(authorization)["id"]
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = b64url(hashlib.sha256(verifier.encode()).digest())
+    expires_at = int(time.time()) + OAUTH_STATE_TTL
+    with database() as db:
+        db.execute("DELETE FROM oauth_attempts WHERE expires_at<=?", (int(time.time()),))
+        db.execute(
+            "INSERT INTO oauth_attempts(state_hash,provider,mode,user_id,code_verifier,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+            (hashlib.sha256(state.encode()).hexdigest(), "google", mode, user_id, verifier, expires_at, now_text()),
+        )
+    params = {
+        "client_id": config["client_id"], "redirect_uri": config["redirect_uri"], "response_type": "code",
+        "scope": "openid email profile", "state": state, "code_challenge": challenge,
+        "code_challenge_method": "S256", "prompt": "select_account",
+    }
+    query = "&".join(f"{quote(key)}={quote(value)}" for key, value in params.items())
+    return {"authorization_url": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"}
+
+
+@app.get("/auth/google/callback")
+def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    rate_limit(request, "google-oauth-callback", 40, 900)
+    config = google_oauth_config()
+    if not config:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    if error:
+        return oauth_fragment_redirect(config, oauth_error="Google sign-in was cancelled or denied.")
+    if not state or not code:
+        return oauth_fragment_redirect(config, oauth_error="Google returned an incomplete sign-in response.")
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    with database() as db:
+        attempt = db.execute(
+            "SELECT mode,user_id,code_verifier,expires_at FROM oauth_attempts WHERE state_hash=? AND provider='google'",
+            (state_hash,),
+        ).fetchone()
+        if attempt:
+            db.execute("DELETE FROM oauth_attempts WHERE state_hash=?", (state_hash,))
+    if not attempt or int(attempt["expires_at"]) <= int(time.time()):
+        return oauth_fragment_redirect(config, oauth_error="This Google sign-in request expired or was already used.")
+    try:
+        token_response = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={"client_id": config["client_id"], "client_secret": config["client_secret"], "code": code,
+                  "code_verifier": attempt["code_verifier"], "grant_type": "authorization_code", "redirect_uri": config["redirect_uri"]},
+            timeout=10,
+        )
+        token_response.raise_for_status()
+        id_token = str(token_response.json().get("id_token") or "")
+        if not id_token:
+            raise HTTPException(401, "Google did not return an identity token.")
+        claims = google_claims(id_token, config["client_id"])
+        email = valid_email(claims.get("email"))
+        subject = str(claims["sub"])
+        display_name = str(claims.get("name") or email.split("@", 1)[0]).strip()[:120]
+        with database() as db:
+            identity = db.execute(
+                "SELECT user_id FROM auth_identities WHERE provider='google' AND provider_subject=?", (subject,)
+            ).fetchone()
+            if attempt["mode"] == "link":
+                user_id = int(attempt["user_id"])
+                account = db.execute("SELECT id,email FROM users WHERE id=?", (user_id,)).fetchone()
+                if not account or account["email"].lower() != email:
+                    raise HTTPException(409, "Google email must match your authenticated Elevate account.")
+                if identity and int(identity["user_id"]) != user_id:
+                    raise HTTPException(409, "This Google account is already linked to another Elevate account.")
+                existing_provider = db.execute(
+                    "SELECT provider_subject FROM auth_identities WHERE user_id=? AND provider='google'", (user_id,)
+                ).fetchone()
+                if existing_provider and existing_provider["provider_subject"] != subject:
+                    raise HTTPException(409, "A different Google account is already linked.")
+                db.execute(
+                    "INSERT OR IGNORE INTO auth_identities(user_id,provider,provider_subject,provider_email,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (user_id, "google", subject, email, now_text(), now_text()),
+                )
+            elif identity:
+                user_id = int(identity["user_id"])
+            else:
+                existing_user = db.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+                if existing_user:
+                    raise HTTPException(409, "An Elevate account already uses this email. Sign in with your password, then link Google from your profile.")
+                cursor = db.execute(
+                    "INSERT INTO users(name,email,password_hash) VALUES(?,?,?)",
+                    (display_name or "Elevate user", email, "!oauth-only"),
+                )
+                user_id = int(cursor.lastrowid)
+                db.execute(
+                    "INSERT INTO auth_identities(user_id,provider,provider_subject,provider_email,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (user_id, "google", subject, email, now_text(), now_text()),
+                )
+            exchange = secrets.token_urlsafe(32)
+            db.execute("DELETE FROM oauth_exchanges WHERE expires_at<=?", (int(time.time()),))
+            db.execute(
+                "INSERT INTO oauth_exchanges(code_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)",
+                (hashlib.sha256(exchange.encode()).hexdigest(), user_id, int(time.time()) + OAUTH_EXCHANGE_TTL, now_text()),
+            )
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_exchange=exchange, oauth_mode=str(attempt["mode"]))
+    except HTTPException as exc:
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_error=str(exc.detail))
+    except (httpx.HTTPError, ValueError):
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_error="Google sign-in is temporarily unavailable. Please try again.")
+
+
+@app.post("/auth/google/exchange")
+def google_exchange(data: dict[str, Any], request: Request):
+    rate_limit(request, "google-oauth-exchange", 30, 900)
+    code = str(data.get("code") or "")
+    if not code or len(code) > 256:
+        raise HTTPException(400, "Invalid Google sign-in exchange.")
+    code_hash = hashlib.sha256(code.encode()).hexdigest()
+    with database() as db:
+        row = db.execute("SELECT user_id,expires_at FROM oauth_exchanges WHERE code_hash=?", (code_hash,)).fetchone()
+        if row:
+            db.execute("DELETE FROM oauth_exchanges WHERE code_hash=?", (code_hash,))
+        if not row or int(row["expires_at"]) <= int(time.time()):
+            raise HTTPException(400, "This Google sign-in exchange expired or was already used.")
+        user = db.execute("SELECT id,name,email FROM users WHERE id=?", (row["user_id"],)).fetchone()
+    if not user:
+        raise HTTPException(404, "Account not found.")
+    view = user_view(user)
+    return {"user": view, "token": create_token(view)}
+
+
+@app.get("/auth/identities")
+def auth_identities(user: dict[str, Any] = Depends(current_user)):
+    with database() as db:
+        rows = db.execute("SELECT provider,provider_email,created_at FROM auth_identities WHERE user_id=?", (user["id"],)).fetchall()
+    return {"identities": [dict(row) for row in rows]}
 
 
 def send_password_reset_email(recipient: str, recipient_name: str, reset_url: str) -> None:
