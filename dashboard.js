@@ -61,6 +61,12 @@
   renderDashboard();
   (async()=>{
     if(!signedIn()) return;
+    try {
+      if (await window.ElevateCloudSync?.review()) return;
+    } catch (error) {
+      showToast(error.message || 'Cloud data could not be reviewed. Your browser data has not been changed.', 'bi-cloud-slash');
+      return;
+    }
     const [r,j,a,c,l,dash]=await Promise.all([api('/resumes'),api('/jobs'),api('/applications'),api('/career'),api('/letters'),api('/dashboard')]);
     if(r?.resumes){ saved=r.resumes.map(x=>({...x.data,serverId:x.id,id:x.data?.id||String(x.id)})); localStorage.setItem('elevate_saved_resumes',JSON.stringify(saved)); resume=saved[0]||resume; if(resume) localStorage.setItem('elevate_resume_data',JSON.stringify(resume)); }
     if(j?.jobs){ jobs=j.jobs.map(x=>x.data||{}); localStorage.setItem('elevateSavedJobs',JSON.stringify(jobs)); }
