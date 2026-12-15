@@ -1,8 +1,27 @@
 (() => {
   let mode = 'login';
   const $=id=>document.getElementById(id), form=$('authForm'), alert=$('authAlert');
+  const googleButton=document.createElement('button');
+  googleButton.className='btn btn-outline-secondary w-100 google-auth'; googleButton.type='button'; googleButton.disabled=true;
+  googleButton.innerHTML='<i class="bi bi-google me-2" aria-hidden="true"></i><span>Checking Google sign-in…</span>';
+  form.before(googleButton);
+  const divider=document.createElement('div'); divider.className='auth-divider'; divider.setAttribute('aria-hidden','true'); divider.innerHTML='<span>or use email</span>'; form.before(divider);
   const setAlert=(msg,type='danger')=>{alert.className=`alert alert-${type}`;alert.textContent=msg;alert.classList.remove('d-none');};
   const clearAlert=()=>alert.classList.add('d-none');
+  async function exchangeGoogleResult(){
+    const params=new URLSearchParams(location.hash.slice(1));
+    const error=params.get('oauth_error'), code=params.get('oauth_exchange');
+    if(!error&&!code)return;
+    history.replaceState(null,'',location.pathname+location.search);
+    if(error){setAlert(error);return;}
+    try{const response=await ElevateAuth.request('/auth/google/exchange',{method:'POST',body:JSON.stringify({code})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Google sign-in could not be completed.');ElevateAuth.setSession(data);location.href='dashboard.html';}
+    catch(err){setAlert(err.message||'Google sign-in could not be completed.');}
+  }
+  async function configureGoogle(){
+    try{const response=await ElevateAuth.request('/auth/google/status');const data=await response.json();googleButton.disabled=!data.enabled;googleButton.querySelector('span').textContent=data.enabled?'Continue with Google':'Google sign-in is not configured';}
+    catch{googleButton.disabled=true;googleButton.querySelector('span').textContent='Google sign-in is unavailable';}
+  }
+  googleButton.addEventListener('click',async()=>{googleButton.disabled=true;try{const response=await ElevateAuth.request('/auth/google/start',{method:'POST',body:JSON.stringify({mode:'login'})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not start Google sign-in.');location.assign(data.authorization_url);}catch(err){setAlert(err.message||'Could not start Google sign-in.');googleButton.disabled=false;}});
   const setMode=(nextMode)=>{
     mode = nextMode;
     const isSignup = nextMode === 'signup';
@@ -112,4 +131,6 @@
   });
 
   setMode('login');
+  exchangeGoogleResult();
+  configureGoogle();
 })();

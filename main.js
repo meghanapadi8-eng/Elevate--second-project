@@ -239,3 +239,44 @@ function showToast(message, icon = "bi-check-circle-fill") {
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => toast.classList.remove("show"), 2600);
 }
+
+document.addEventListener("DOMContentLoaded", async () => {
+  const profileSide = document.querySelector(".profile-side");
+  if (!profileSide || !window.ElevateAuth?.token()) return;
+  const card = document.createElement("div");
+  card.className = "profile-card";
+  card.innerHTML = '<div class="card-head"><div><span class="panel-eyebrow">Account security</span><h2>Sign-in methods</h2></div><i class="bi bi-shield-check"></i></div><p class="card-copy" data-google-status>Checking linked accounts…</p><button type="button" class="btn btn-outline-primary w-100" data-link-google disabled><i class="bi bi-google me-2"></i><span>Checking Google…</span></button>';
+  profileSide.prepend(card);
+  const status = card.querySelector("[data-google-status]");
+  const button = card.querySelector("[data-link-google]");
+  const params = new URLSearchParams(location.hash.slice(1));
+  const oauthError = params.get("oauth_error"), exchangeCode = params.get("oauth_exchange");
+  if (oauthError || exchangeCode) {
+    history.replaceState(null, "", location.pathname + location.search);
+    if (oauthError) status.textContent = oauthError;
+    else try {
+      const response = await ElevateAuth.request("/auth/google/exchange", { method: "POST", body: JSON.stringify({ code: exchangeCode }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Google linking could not be completed.");
+      ElevateAuth.setSession(data); status.textContent = "Google was linked successfully.";
+    } catch (error) { status.textContent = error.message || "Google linking could not be completed."; }
+  }
+  try {
+    const [configuration, identities] = await Promise.all([ElevateAuth.request("/auth/google/status"), ElevateAuth.request("/auth/identities")]);
+    const configData = await configuration.json(), identityData = await identities.json();
+    const google = identityData.identities?.find(identity => identity.provider === "google");
+    if (google) { status.textContent = `Google is linked as ${google.provider_email}.`; button.remove(); return; }
+    button.disabled = !configData.enabled;
+    button.querySelector("span").textContent = configData.enabled ? "Link Google account" : "Google linking is not configured";
+    if (!configData.enabled) status.textContent = "Email and password sign-in remains available.";
+  } catch { status.textContent = "Sign-in methods could not be loaded."; button.querySelector("span").textContent = "Google linking is unavailable"; }
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const response = await ElevateAuth.request("/auth/google/start", { method: "POST", body: JSON.stringify({ mode: "link" }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not start Google linking.");
+      location.assign(data.authorization_url);
+    } catch (error) { status.textContent = error.message || "Could not start Google linking."; button.disabled = false; }
+  });
+});
