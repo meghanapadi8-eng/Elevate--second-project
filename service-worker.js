@@ -1,5 +1,5 @@
-const CACHE = "elevate-shell-v1";
-const SHELL = ["/", "/index.html", "/main.css", "/professional.css", "/main.js", "/favicon.svg", "/offline.html"];
+const CACHE = "elevate-shell-v2";
+const SHELL = ["/", "/index.html", "/main.css", "/professional.css", "/main.js", "/career-gap.html", "/portfolio-builder.html", "/favicon.svg", "/offline.html"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));

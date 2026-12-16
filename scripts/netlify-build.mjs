@@ -19,7 +19,9 @@ const descriptions = {
   'login.html': 'Sign in to Elevate to synchronize your resumes, applications and career progress.',
   'reset-password.html': 'Choose a new password for your Elevate account.',
   'security.html': 'Review the current status of Elevate services.',
-  'career-plan.html': 'Create a practical career plan with milestones and next steps in Elevate.'
+  'career-plan.html': 'Create a practical career plan with milestones and next steps in Elevate.',
+  'career-gap.html': 'Compare suggested career skills with evidence in your existing Elevate profile and resume.',
+  'portfolio-builder.html': 'Create and download a standalone professional portfolio from your Elevate profile and resume.'
 };
 
 function escapeAttribute(value) {
