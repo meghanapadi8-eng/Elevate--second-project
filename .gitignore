@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 /dist/
+/.test-artifacts/
 .env
 .env.*
 !.env.example

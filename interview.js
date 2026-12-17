@@ -1,5 +1,7 @@
 (() => {
   const styles=document.createElement('link');styles.rel='stylesheet';styles.href='interview-practice.css';document.head.appendChild(styles);
+  const coachStyles=document.createElement('link');coachStyles.rel='stylesheet';coachStyles.href='interview-coach.css';document.head.appendChild(coachStyles);
+  const coachLoader=document.createElement('script');coachLoader.src='interview-coach.js';document.head.appendChild(coachLoader);
   const loader=document.createElement('script');loader.src='interview-practice.js';loader.onload=init;loader.onerror=()=>bootError('Interview practice could not be loaded. Refresh and try again.');document.head.appendChild(loader);
   function bootError(message){const notice=document.getElementById('signinNotice');notice.className='alert alert-danger';notice.textContent=message}
   function init(){

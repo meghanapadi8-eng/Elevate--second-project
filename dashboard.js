@@ -17,6 +17,7 @@
   }
   function ats(r) {
     if (!r) return null;
+    if (Number.isFinite(Number(r.atsScore))) return Math.max(0, Math.min(100, Math.round(Number(r.atsScore))));
     let score=0; const add=(ok,pts)=>{if(ok)score+=pts};
     add(r.fullName,10); add(r.email,8); add(r.phone,6); add(r.location,4); add(r.jobTitle,7); add((r.summary||'').length>=80,10); add((r.experience||[]).some(x=>x.role&&x.company&&x.desc),15); add((r.education||[]).some(x=>x.degree&&x.school),10); add((r.skills||[]).length>=5,12); add((r.projects||[]).some(x=>x.name&&x.desc),8); add((r.linkedin||r.website),5); add((r.targetJobDescription||'').length>0,5); return Math.min(100,score);
   }

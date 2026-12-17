@@ -131,6 +131,114 @@ class BackendTests(unittest.TestCase):
         self.assertIn("AI service unavailable", response.json()["reply"])
         self.assertNotIn("AI provider not configured", response.json()["reply"])
 
+    def test_ai_provider_errors_are_actionable(self):
+        self.assertEqual(
+            main.provider_error_message(429),
+            (429, "AI usage limit reached. Please wait a minute and try again."),
+        )
+        self.assertEqual(main.provider_error_message(400)[0], 422)
+        self.assertEqual(main.provider_error_message(503)[0], 503)
+
+    def test_ai_task_limits_resume_data_sent_to_provider(self):
+        headers = {"Authorization": f"Bearer {self.register('ai-size@example.com')}"}
+        oversized = "x" * 50000
+        with patch.object(main, "ai_text", return_value="Generated summary") as mocked_ai:
+            response = self.client.post(
+                "/ai",
+                headers=headers,
+                json={"task": "summary", "payload": {"resume": {"summary": oversized}}},
+            )
+        self.assertEqual(response.status_code, 200)
+        prompt = mocked_ai.call_args.args[0]
+        self.assertLess(len(prompt), 25000)
+        self.assertEqual(response.json()["text"], "Generated summary")
+
+    def test_copilot_conversations_can_be_saved_and_reopened(self):
+        headers = {"Authorization": f"Bearer {self.register('copilot-history@example.com')}"}
+        messages = [
+            {"role": "user", "text": "How should I improve my resume?"},
+            {"role": "ai", "text": "Start with measurable experience bullets."},
+        ]
+        created = self.client.post(
+            "/copilot/conversations",
+            headers=headers,
+            json={"title": "Resume improvements", "messages": messages},
+        )
+        self.assertEqual(created.status_code, 201)
+        conversation_id = created.json()["conversation"]["id"]
+        listing = self.client.get("/copilot/conversations", headers=headers).json()["conversations"]
+        self.assertEqual(listing[0]["title"], "Resume improvements")
+        reopened = self.client.get(f"/copilot/conversations/{conversation_id}", headers=headers)
+        self.assertEqual(reopened.json()["conversation"]["messages"], messages)
+        updated = self.client.put(
+            f"/copilot/conversations/{conversation_id}",
+            headers=headers,
+            json={"title": "Resume improvements", "messages": messages + [{"role": "user", "text": "Give me an example."}]},
+        )
+        self.assertEqual(updated.status_code, 200)
+
+    def test_interview_coach_generates_round_specific_question(self):
+        headers = {"Authorization": f"Bearer {self.register('interview-question@example.com')}"}
+        generated = {
+            "question": "Tell me about a time you resolved a disagreement with a colleague.",
+            "focus": "Communication and conflict resolution",
+            "answerGuide": "Use a real situation and explain your actions and result.",
+        }
+        with patch.object(main, "ai_json", return_value=generated) as mocked_ai:
+            response = self.client.post(
+                "/interview-coach/question",
+                headers=headers,
+                json={
+                    "role": "Salesforce Administrator",
+                    "round": "personal",
+                    "previousQuestions": ["Why do you want this role?"],
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["question"], generated["question"])
+        prompt = mocked_ai.call_args.args[0]
+        self.assertIn("ROUND: personal", prompt)
+        self.assertIn("Salesforce Administrator", prompt)
+        self.assertIn("do not repeat", prompt)
+
+    def test_interview_coach_scores_answer_and_validates_input(self):
+        headers = {"Authorization": f"Bearer {self.register('interview-feedback@example.com')}"}
+        too_short = self.client.post(
+            "/interview-coach/feedback",
+            headers=headers,
+            json={"role": "Developer", "round": "technical", "question": "How do you debug an API?", "answer": "I inspect logs."},
+        )
+        self.assertEqual(too_short.status_code, 400)
+        generated = {
+            "score": 84,
+            "dimensions": {"relevance": 90, "clarity": 82, "evidence": 76, "depth": 88},
+            "readiness": {"score": 80, "label": "Nearly ready"},
+            "communication": {"structure": 85, "concision": 78, "pace": 75, "fillerControl": 90},
+            "strengths": ["Clear debugging sequence", "Good validation step"],
+            "improvements": ["Explain how you prioritize hypotheses"],
+            "suggestions": ["Practice a two-minute version with one concrete incident."],
+            "improvedAnswerGuide": "State the symptom, evidence, tests, fix, and validation.",
+            "nextStep": "Practice with one concrete incident.",
+        }
+        with patch.object(main, "ai_json", return_value=generated):
+            response = self.client.post(
+                "/interview-coach/feedback",
+                headers=headers,
+                json={
+                    "role": "Developer",
+                    "round": "technical",
+                    "question": "How do you debug an API?",
+                    "answer": "I reproduce the issue, inspect logs, isolate the failing layer, test a fix, and verify the response.",
+                    "deliveryMetrics": {"source": "voice", "durationSeconds": 45, "wordCount": 90, "wordsPerMinute": 120, "fillerCount": 2},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["feedback"]["score"], 84)
+        self.assertEqual(response.json()["feedback"]["dimensions"]["depth"], 88)
+        self.assertEqual(response.json()["feedback"]["readiness"]["score"], 80)
+        self.assertEqual(response.json()["feedback"]["communication"]["fillerControl"], 90)
+        self.assertIn("Practice a two-minute version", response.json()["feedback"]["suggestions"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

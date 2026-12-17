@@ -543,6 +543,8 @@
   function updateScore() {
     const result = calculateScore();
     score = result.score;
+    state.atsScore = score;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     const value = document.getElementById("atsScoreValue");
     const ring = document.getElementById("atsScoreRing");
     const label = document.getElementById("atsScoreLabel");
@@ -620,7 +622,8 @@
     try {
       const response = await window.ElevateAuth.request('/ai', {
         method: 'POST',
-        body: JSON.stringify({ task, payload })
+        body: JSON.stringify({ task, payload }),
+        timeout: 65000
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'AI request failed.');
@@ -632,13 +635,26 @@
   }
 
   async function generateSummary() {
+    const hasSourceDetails = state.jobTitle?.trim()
+      || state.skills.length
+      || state.experience.some(item => item.role?.trim() || item.company?.trim() || item.desc?.trim())
+      || state.education.some(item => item.degree?.trim() || item.school?.trim())
+      || state.projects.some(item => item.name?.trim() || item.desc?.trim());
+    if (!hasSourceDetails) {
+      showToast('Add your target role and at least one skill, experience, education, or project first.', 'bi-info-circle');
+      return;
+    }
     const buttons = [...document.querySelectorAll('[data-ai-summary]')];
     buttons.forEach(b => { b.disabled = true; b.dataset.originalText = b.innerHTML; b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Generating…'; });
-    const text = await requestAI('summary', { resume: state });
+    const text = await requestAI('summary', { resume: { ...state, summary: '' } });
     buttons.forEach(b => { b.disabled = false; b.innerHTML = b.dataset.originalText || 'Generate summary'; });
     if (!text) return;
     state.summary = text.replace(/^\s*summary:\s*/i, '').trim();
-    syncSimpleField('summary');
+    const summaryField = document.getElementById('summary');
+    if (summaryField) {
+      summaryField.value = state.summary;
+      updateFieldMeta(summaryField);
+    }
     renderPreview(); save(); activateTab('personal');
     showToast('AI summary generated', 'bi-stars');
   }
@@ -809,10 +825,19 @@
       button.innerHTML = '<i class="bi bi-printer"></i> Opening print preview...';
       const printWindow = window.open("", "_blank");
       if (!printWindow) throw new Error("Allow pop-ups to open the PDF print preview.");
-      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(state.fullName)} - Resume</title><link rel="stylesheet" href="${new URL('main.css', location.href)}"><link rel="stylesheet" href="${new URL('resume-builder.css', location.href)}"><style>@page{size:A4;margin:0}body{margin:0;background:#fff}.resume-paper{box-shadow:none!important;margin:0!important;min-height:297mm!important;width:210mm!important}@media print{.resume-paper{break-after:auto}}</style></head><body>${paper.outerHTML}</body></html>`);
+      const selectedTemplate = ["classic", "modern", "minimal", "executive"].includes(state.template) ? state.template : "classic";
+      const printablePaper = paper.cloneNode(true);
+      printablePaper.className = `resume-paper ${selectedTemplate}`;
+      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(state.fullName)} - ${selectedTemplate} resume</title><link rel="stylesheet" href="${new URL('main.css', location.href)}"><link rel="stylesheet" href="${new URL('resume-builder.css', location.href)}"><style>@page{size:A4;margin:0}html,body,.resume-paper,.resume-paper *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}body{margin:0;background:#fff}.resume-paper{box-shadow:none!important;margin:0!important;min-height:297mm!important;width:210mm!important;max-height:none!important;overflow:visible!important;border:0!important;border-radius:0!important}@media print{body *{visibility:visible!important}.resume-paper{position:static!important;break-after:auto}}</style></head><body data-resume-template="${selectedTemplate}">${printablePaper.outerHTML}</body></html>`);
       printWindow.document.close();
-      printWindow.addEventListener("load", () => { printWindow.focus(); printWindow.print(); }, { once: true });
-      showToast("Choose Save as PDF. Text will remain selectable and ATS-readable.", "bi-file-earmark-pdf");
+      const openPrintDialog = async () => {
+        await printWindow.document.fonts?.ready;
+        printWindow.focus();
+        printWindow.print();
+      };
+      if (printWindow.document.readyState === "complete") setTimeout(openPrintDialog, 0);
+      else printWindow.addEventListener("load", openPrintDialog, { once: true });
+      showToast(`${selectedTemplate[0].toUpperCase() + selectedTemplate.slice(1)} template ready. Choose Save as PDF.`, "bi-file-earmark-pdf");
     } catch (error) { console.error("PDF generation failed:", error); showToast("Could not create the PDF. Please try again.", "bi-exclamation-circle"); }
     finally { button.disabled = false; button.innerHTML = original; }
   }
