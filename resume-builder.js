@@ -218,7 +218,7 @@
       });
       if ((force || !state.skills.length) && Array.isArray(p.skills) && p.skills.length) { state.skills = [...new Set(p.skills.map(String).map(x=>x.trim()).filter(Boolean))].slice(0,30); changed++; }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      bindSimpleFields(); renderSkills(); renderPreview(); updateScore(); updateProgress(); save();
+      bindSimpleFields(); renderSkillChips(); renderPreview(); updateScore(); updateProgress(); save();
       showToast(changed ? `Profile synced — ${changed} field${changed===1?'':'s'} updated` : "Your resume already has the profile details", "bi-person-check");
     } catch (e) { showToast(e.message || "Profile sync failed", "bi-exclamation-triangle"); }
     finally { if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-person-check"></i> Sync profile'; } }

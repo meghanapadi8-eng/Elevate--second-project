@@ -76,6 +76,11 @@ class WebsitePageSmokeTests(unittest.TestCase):
             with self.subTest(file=file_path.name):
                 self.assertNotIn("api/index.php", file_path.read_text(encoding="utf-8"))
 
+    def test_resume_profile_sync_uses_the_defined_skill_renderer(self):
+        source = (ROOT / "resume-builder.js").read_text(encoding="utf-8")
+        self.assertIn("function renderSkillChips()", source)
+        self.assertNotIn("bindSimpleFields(); renderSkills();", source)
+
 
 if __name__ == "__main__":
     unittest.main()

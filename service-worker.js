@@ -1,4 +1,4 @@
-const CACHE = "elevate-shell-v2";
+const CACHE = "elevate-shell-v3";
 const SHELL = ["/", "/index.html", "/main.css", "/professional.css", "/main.js", "/career-gap.html", "/portfolio-builder.html", "/favicon.svg", "/offline.html"];
 
 self.addEventListener("install", (event) => {
