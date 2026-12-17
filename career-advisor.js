@@ -99,6 +99,45 @@
   const quizWrap = document.getElementById("quizWrap");
   const resultWrap = document.getElementById("resultWrap");
 
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+
+  function readStored(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null') || {}; }
+    catch { return {}; }
+  }
+
+  function renderLearningResources(careerData) {
+    const container = document.getElementById('learningResources');
+    const learning = window.ElevateLearningResources;
+    if (!container || !learning) return;
+    const profile = readStored('elevate_profile_cache');
+    const resume = readStored('elevate_resume_data');
+    const result = learning.recommend({
+      careerResult: careerData,
+      profileSkills: profile.skills,
+      resumeSkills: resume.skills
+    });
+
+    if (!result.gaps.length) {
+      container.innerHTML = '<div class="learning-empty"><i class="bi bi-check2-circle" aria-hidden="true"></i><div><strong>No listed gaps to map right now</strong><span>Your profile or resume already lists the suggested skills. Keep evidence of those skills current with projects and experience.</span></div></div>';
+      return;
+    }
+    const cards = result.recommendations.map(item => `
+      <article class="learning-card">
+        <div class="learning-card-top"><span>${escapeHtml(item.provider)}</span><span>${escapeHtml(item.level)}</span><span>${escapeHtml(item.cost)}</span></div>
+        <h5>${escapeHtml(item.title)}</h5>
+        <p>${escapeHtml(item.reason)}</p>
+        <p class="learning-topics"><strong>Covers:</strong> ${escapeHtml(item.topics)}</p>
+        <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary btn-sm">Open official resource <span class="visually-hidden">from ${escapeHtml(item.provider)} (opens in a new tab)</span><i class="bi bi-box-arrow-up-right ms-1" aria-hidden="true"></i></a>
+      </article>`).join('');
+    const unsupported = result.unsupported.length
+      ? `<p class="learning-unmapped"><i class="bi bi-info-circle" aria-hidden="true"></i> No vetted catalog link yet for: ${result.unsupported.map(escapeHtml).join(', ')}. Elevate will not guess a provider.</p>`
+      : '';
+    container.innerHTML = cards + unsupported;
+  }
+
   function renderQuestion() {
     const item = questions[current];
     quizQuestion.textContent = item.q;
@@ -158,7 +197,8 @@
     document.getElementById("matchFill").style.width = `${fit}%`;
     const careerData = { title: r.title, roles: r.roles, skills: r.skills, fit, savedAt: Date.now() };
     localStorage.setItem("elevateCareerResult", JSON.stringify(careerData));
-    if(window.ElevateAuth?.token()) window.ElevateAuth.request('/career',{method:'POST',body:JSON.stringify({data:careerData})}).catch(()=>{});
+    renderLearningResources(careerData);
+    if(window.ElevateAuth?.token()) window.ElevateAuth.request('/career',{method:'POST',body:JSON.stringify({data:careerData})}).then(async response=>{if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Cloud sync failed.')}}).catch(()=>showToast('Results saved in this browser, but cloud sync failed.','bi-cloud-slash'));
     document.getElementById("resultJobsBtn").href = `job-search.html?role=${encodeURIComponent(r.roles[0])}`;
   }
 

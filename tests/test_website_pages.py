@@ -76,6 +76,30 @@ class WebsitePageSmokeTests(unittest.TestCase):
             with self.subTest(file=file_path.name):
                 self.assertNotIn("api/index.php", file_path.read_text(encoding="utf-8"))
 
+    def test_resume_profile_sync_uses_the_defined_skill_renderer(self):
+        source = (ROOT / "resume-builder.js").read_text(encoding="utf-8")
+        self.assertIn("function renderSkillChips()", source)
+        self.assertNotIn("bindSimpleFields(); renderSkills();", source)
+
+    def test_ai_summary_updates_the_visible_field(self):
+        source = (ROOT / "resume-builder.js").read_text(encoding="utf-8")
+        self.assertNotIn("syncSimpleField('summary')", source)
+        self.assertIn("summaryField.value = state.summary", source)
+        self.assertIn("{ ...state, summary: '' }", source)
+
+    def test_pdf_export_preserves_the_selected_template(self):
+        source = (ROOT / "resume-builder.js").read_text(encoding="utf-8")
+        self.assertIn("printablePaper.className = `resume-paper ${selectedTemplate}`", source)
+        self.assertIn("print-color-adjust:exact", source)
+        self.assertIn("await printWindow.document.fonts?.ready", source)
+
+    def test_copilot_exposes_persistent_chat_history(self):
+        html = (ROOT / "copilot.html").read_text(encoding="utf-8")
+        source = (ROOT / "copilot.js").read_text(encoding="utf-8")
+        self.assertIn('id="chatHistory"', html)
+        self.assertIn("/copilot/conversations", source)
+        self.assertIn("openConversation", source)
+
 
 if __name__ == "__main__":
     unittest.main()

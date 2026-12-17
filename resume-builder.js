@@ -30,6 +30,7 @@
   let activeTab = "personal";
   let score = 0;
   let syncTimer = null;
+  let pendingImport = null;
   const isSignedIn = () => !!window.ElevateAuth?.token();
   async function apiJSON(path, options={}) {
     if (!isSignedIn()) return null;
@@ -217,7 +218,7 @@
       });
       if ((force || !state.skills.length) && Array.isArray(p.skills) && p.skills.length) { state.skills = [...new Set(p.skills.map(String).map(x=>x.trim()).filter(Boolean))].slice(0,30); changed++; }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      bindSimpleFields(); renderSkills(); renderPreview(); updateScore(); updateProgress(); save();
+      bindSimpleFields(); renderSkillChips(); renderPreview(); updateScore(); updateProgress(); save();
       showToast(changed ? `Profile synced — ${changed} field${changed===1?'':'s'} updated` : "Your resume already has the profile details", "bi-person-check");
     } catch (e) { showToast(e.message || "Profile sync failed", "bi-exclamation-triangle"); }
     finally { if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-person-check"></i> Sync profile'; } }
@@ -542,6 +543,8 @@
   function updateScore() {
     const result = calculateScore();
     score = result.score;
+    state.atsScore = score;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     const value = document.getElementById("atsScoreValue");
     const ring = document.getElementById("atsScoreRing");
     const label = document.getElementById("atsScoreLabel");
@@ -619,7 +622,8 @@
     try {
       const response = await window.ElevateAuth.request('/ai', {
         method: 'POST',
-        body: JSON.stringify({ task, payload })
+        body: JSON.stringify({ task, payload }),
+        timeout: 65000
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'AI request failed.');
@@ -631,13 +635,26 @@
   }
 
   async function generateSummary() {
+    const hasSourceDetails = state.jobTitle?.trim()
+      || state.skills.length
+      || state.experience.some(item => item.role?.trim() || item.company?.trim() || item.desc?.trim())
+      || state.education.some(item => item.degree?.trim() || item.school?.trim())
+      || state.projects.some(item => item.name?.trim() || item.desc?.trim());
+    if (!hasSourceDetails) {
+      showToast('Add your target role and at least one skill, experience, education, or project first.', 'bi-info-circle');
+      return;
+    }
     const buttons = [...document.querySelectorAll('[data-ai-summary]')];
     buttons.forEach(b => { b.disabled = true; b.dataset.originalText = b.innerHTML; b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Generating…'; });
-    const text = await requestAI('summary', { resume: state });
+    const text = await requestAI('summary', { resume: { ...state, summary: '' } });
     buttons.forEach(b => { b.disabled = false; b.innerHTML = b.dataset.originalText || 'Generate summary'; });
     if (!text) return;
     state.summary = text.replace(/^\s*summary:\s*/i, '').trim();
-    syncSimpleField('summary');
+    const summaryField = document.getElementById('summary');
+    if (summaryField) {
+      summaryField.value = state.summary;
+      updateFieldMeta(summaryField);
+    }
     renderPreview(); save(); activateTab('personal');
     showToast('AI summary generated', 'bi-stars');
   }
@@ -684,21 +701,101 @@
     showToast("Resume data exported", "bi-download");
   }
 
-  function importData(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(reader.result);
-        const incoming = parsed.resume || parsed;
-        if (!incoming || typeof incoming !== "object") throw new Error("Invalid file");
-        state = normalizeState(incoming);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        initAll();
-        showToast("Resume imported successfully", "bi-upload");
-      } catch (_) { showToast("That file is not a valid Elevate resume", "bi-exclamation-circle"); }
+  function downloadBlob(blob, extension) {
+    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    const stem = (state.fullName || "elevate-resume").trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "resume";
+    link.href = url; link.download = `${stem}.${extension}`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  function ensureExportReady() {
+    if (!state.fullName.trim()) { showToast("Add your name before exporting", "bi-exclamation-circle"); closeModal("exportModal"); activateTab("personal"); return false; }
+    if (!window.ElevateResumeExport) { showToast("Export tools did not load. Refresh and try again.", "bi-exclamation-circle"); return false; }
+    return true;
+  }
+  function openExportModal() {
+    if (!ensureExportReady()) return;
+    const shared = window.ElevateResumeExport.safeResume(state);
+    const visible = shared.sectionOrder.filter(key => window.ElevateResumeExport.sectionBlocks(shared)[key]?.length).map(key => window.ElevateResumeExport.SECTION_LABELS[key]);
+    const contacts = [shared.email && "email", shared.phone && "phone", shared.location && "location", shared.linkedin && "LinkedIn", shared.website && "website"].filter(Boolean);
+    document.getElementById("shareFieldSummary").innerHTML = `<strong>Snapshot preview</strong><span>${esc(shared.fullName)}${shared.jobTitle ? ` · ${esc(shared.jobTitle)}` : ""}</span><span>Sections: ${esc(visible.join(", ") || "none")}</span><span>Contact fields: ${esc(contacts.join(", ") || "none")}</span>`;
+    const result = document.getElementById("shareResult"); result.hidden = true;
+    document.getElementById("shareUrl").value = "";
+    openModal("exportModal");
+  }
+  function downloadDocx() {
+    if (!ensureExportReady()) return;
+    downloadBlob(window.ElevateResumeExport.toDocx(state), "docx");
+    showToast("ATS-friendly DOCX downloaded", "bi-file-earmark-word");
+  }
+  function downloadText() {
+    if (!ensureExportReady()) return;
+    downloadBlob(new Blob([window.ElevateResumeExport.toPlainText(state)], { type: "text/plain;charset=utf-8" }), "txt");
+    showToast("Plain-text resume downloaded", "bi-file-earmark-text");
+  }
+  function createShareLink() {
+    try {
+      const url = new URL("resume-share.html", location.href);
+      url.hash = window.ElevateResumeExport.encodeShare(state);
+      const input = document.getElementById("shareUrl"), preview = document.getElementById("previewShareLink");
+      input.value = url.href; preview.href = url.href;
+      document.getElementById("shareResult").hidden = false;
+      showToast("Read-only link created in this browser", "bi-link-45deg");
+    } catch (error) { showToast(error.message || "Could not create a share link", "bi-exclamation-circle"); }
+  }
+  async function copyShareLink() {
+    const input = document.getElementById("shareUrl");
+    try { await navigator.clipboard.writeText(input.value); showToast("Share link copied", "bi-clipboard-check"); }
+    catch (_) { input.select(); document.execCommand("copy"); showToast("Share link copied", "bi-clipboard-check"); }
+  }
+
+  function renderImportReview(result, filename) {
+    const incoming = result.data || {};
+    const counts = {
+      Experience: Array.isArray(incoming.experience) ? incoming.experience.length : 0,
+      Education: Array.isArray(incoming.education) ? incoming.education.length : 0,
+      Skills: Array.isArray(incoming.skills) ? incoming.skills.length : 0,
+      Projects: Array.isArray(incoming.projects) ? incoming.projects.length : 0
     };
-    reader.readAsText(file);
+    const warnings = (result.warnings || []).map(item => typeof item === "string" ? item : item.message).filter(Boolean);
+    document.getElementById("importReviewBody").innerHTML = `<div class="import-review-source"><i class="bi bi-file-earmark-text"></i><div><strong>${esc(filename)}</strong><span>${esc(result.source)} · parsed locally in your browser</span></div></div>${warnings.length ? `<div class="import-review-warning" role="status"><i class="bi bi-exclamation-triangle"></i><span>${warnings.map(esc).join(" ")}</span></div>` : ""}<dl class="import-review-grid"><div><dt>Name</dt><dd>${esc(incoming.fullName || "Not found")}</dd></div><div><dt>Target role</dt><dd>${esc(incoming.jobTitle || "Not found")}</dd></div><div><dt>Email</dt><dd>${esc(incoming.email || "Not found")}</dd></div><div><dt>Phone</dt><dd>${esc(incoming.phone || "Not found")}</dd></div>${Object.entries(counts).map(([label, count]) => `<div><dt>${label}</dt><dd>${count} found</dd></div>`).join("")}</dl><p class="import-review-note">Automatic extraction can miss formatting or place text in the wrong field. After importing, review every section before applying.</p>`;
+    pendingImport = result;
+    openModal("importReviewModal");
+  }
+
+  async function importData(file) {
+    if (!file) return;
+    const button = document.getElementById("importBtn");
+    const original = button?.innerHTML;
+    try {
+      if (!window.ElevateResumeImport) throw new Error("The resume importer did not load. Refresh and try again.");
+      if (button) { button.disabled = true; button.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Reading…'; }
+      if (window.pdfjsLib?.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+      const result = await window.ElevateResumeImport.parseFile(file, { mammoth: window.mammoth, pdfjsLib: window.pdfjsLib });
+      renderImportReview(result, file.name);
+    } catch (error) {
+      showToast(error instanceof SyntaxError ? "That JSON file is not a valid Elevate resume" : (error.message || "That resume could not be imported"), "bi-exclamation-circle");
+    } finally {
+      if (button) { button.disabled = false; button.innerHTML = original; }
+    }
+  }
+
+  function confirmImport() {
+    if (!pendingImport?.data) return;
+    const incoming = pendingImport.data;
+    const isJson = pendingImport.source === "Elevate JSON";
+    state = normalizeState(isJson ? incoming : {
+      ...incoming,
+      id: createId(),
+      template: state.template,
+      targetJobDescription: state.targetJobDescription,
+      sectionOrder: state.sectionOrder,
+      sectionVisibility: state.sectionVisibility
+    });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    pendingImport = null;
+    closeModal("importReviewModal");
+    initAll();
+    showToast("Resume imported. Review each section before applying.", "bi-upload");
   }
 
   /* ---------------- Resume manager ---------------- */
@@ -722,36 +819,51 @@
     if (!state.fullName.trim()) { showToast("Add your name before downloading", "bi-exclamation-circle"); activateTab("personal"); return; }
     const button = document.getElementById("downloadBtn");
     const paper = document.getElementById("resumePaper");
-    if (!window.html2canvas || !window.jspdf) { showToast("PDF tools could not be loaded. Check your internet connection.", "bi-exclamation-circle"); return; }
     const original = button.innerHTML;
     try {
       button.disabled = true;
-      button.innerHTML = '<i class="bi bi-hourglass-split"></i> Creating PDF...';
-      const canvas = await window.html2canvas(paper, { scale: 2, useCORS: true, backgroundColor: "#fff", logging: false, scrollX: 0, scrollY: -window.scrollY, windowWidth: paper.scrollWidth, windowHeight: paper.scrollHeight });
-      const { jsPDF } = window.jspdf;
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-      const pageWidth = 210, pageHeight = 297, margin = 10, contentWidth = pageWidth - margin * 2, contentHeight = pageHeight - margin * 2;
-      const pxPerMm = canvas.width / contentWidth, pageCanvasHeight = Math.floor(contentHeight * pxPerMm);
-      let sourceY = 0, pageNumber = 0;
-      while (sourceY < canvas.height) {
-        const sliceHeight = Math.min(pageCanvasHeight, canvas.height - sourceY);
-        const pageCanvas = document.createElement("canvas"); pageCanvas.width = canvas.width; pageCanvas.height = sliceHeight;
-        const ctx = pageCanvas.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-        ctx.drawImage(canvas, 0, sourceY, canvas.width, sliceHeight, 0, 0, pageCanvas.width, sliceHeight);
-        if (pageNumber > 0) pdf.addPage();
-        pdf.addImage(pageCanvas.toDataURL("image/jpeg", 0.95), "JPEG", margin, margin, contentWidth, sliceHeight / pxPerMm, undefined, "FAST");
-        sourceY += sliceHeight; pageNumber++;
-      }
-      const name = state.fullName.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "resume";
-      pdf.save(`${name}-resume.pdf`);
-      showToast("PDF downloaded successfully", "bi-check-circle");
+      button.innerHTML = '<i class="bi bi-printer"></i> Opening print preview...';
+      const printWindow = window.open("", "_blank");
+      if (!printWindow) throw new Error("Allow pop-ups to open the PDF print preview.");
+      const selectedTemplate = ["classic", "modern", "minimal", "executive"].includes(state.template) ? state.template : "classic";
+      const printablePaper = paper.cloneNode(true);
+      printablePaper.className = `resume-paper ${selectedTemplate}`;
+      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(state.fullName)} - ${selectedTemplate} resume</title><link rel="stylesheet" href="${new URL('main.css', location.href)}"><link rel="stylesheet" href="${new URL('resume-builder.css', location.href)}"><style>@page{size:A4;margin:0}html,body,.resume-paper,.resume-paper *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}body{margin:0;background:#fff}.resume-paper{box-shadow:none!important;margin:0!important;min-height:297mm!important;width:210mm!important;max-height:none!important;overflow:visible!important;border:0!important;border-radius:0!important}@media print{body *{visibility:visible!important}.resume-paper{position:static!important;break-after:auto}}</style></head><body data-resume-template="${selectedTemplate}">${printablePaper.outerHTML}</body></html>`);
+      printWindow.document.close();
+      const openPrintDialog = async () => {
+        await printWindow.document.fonts?.ready;
+        printWindow.focus();
+        printWindow.print();
+      };
+      if (printWindow.document.readyState === "complete") setTimeout(openPrintDialog, 0);
+      else printWindow.addEventListener("load", openPrintDialog, { once: true });
+      showToast(`${selectedTemplate[0].toUpperCase() + selectedTemplate.slice(1)} template ready. Choose Save as PDF.`, "bi-file-earmark-pdf");
     } catch (error) { console.error("PDF generation failed:", error); showToast("Could not create the PDF. Please try again.", "bi-exclamation-circle"); }
     finally { button.disabled = false; button.innerHTML = original; }
   }
 
   /* ---------------- Modals / actions ---------------- */
-  function openModal(id) { const modal = document.getElementById(id); if (modal) { modal.classList.add("open"); modal.setAttribute("aria-hidden", "false"); } }
-  function closeModal(id) { const modal = document.getElementById(id); if (modal) { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); } }
+  function modalFocusable(modal) {
+    return [...modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter(element => element.offsetParent !== null);
+  }
+  function openModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal._returnFocus = document.activeElement;
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+    document.body.classList.add("modal-open");
+    requestAnimationFrame(() => (modalFocusable(modal)[0] || modal.querySelector('[role="dialog"]'))?.focus());
+  }
+  function closeModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+    if (!document.querySelector(".modal.open")) document.body.classList.remove("modal-open");
+    modal._returnFocus?.focus?.();
+  }
 
   function bindActions() {
     document.getElementById("clearBtn")?.addEventListener("click", () => {
@@ -766,12 +878,49 @@
     document.getElementById("atsScoreCard")?.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openScoreModal(); } });
     document.getElementById("savedResumesBtn")?.addEventListener("click", () => { renderResumeManager(); openModal("resumeManagerModal"); });
     bindTargetJobDescription();
-    document.getElementById("exportBtn")?.addEventListener("click", exportData);
+    document.getElementById("exportBtn")?.addEventListener("click", openExportModal);
+    document.getElementById("downloadDocxBtn")?.addEventListener("click", downloadDocx);
+    document.getElementById("downloadTextBtn")?.addEventListener("click", downloadText);
+    document.getElementById("downloadJsonBtn")?.addEventListener("click", exportData);
+    document.getElementById("createShareLinkBtn")?.addEventListener("click", createShareLink);
+    document.getElementById("copyShareLinkBtn")?.addEventListener("click", copyShareLink);
     document.getElementById("importBtn")?.addEventListener("click", () => document.getElementById("importFile")?.click());
     document.getElementById("importFile")?.addEventListener("change", e => { importData(e.target.files[0]); e.target.value = ""; });
+    document.getElementById("confirmImportBtn")?.addEventListener("click", confirmImport);
     document.querySelectorAll("[data-close-modal]").forEach(btn => btn.addEventListener("click", () => closeModal(btn.dataset.closeModal)));
     document.querySelectorAll(".modal-backdrop").forEach(backdrop => backdrop.addEventListener("click", e => { if (e.target === backdrop) closeModal(backdrop.parentElement.id); }));
-    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.open").forEach(m => closeModal(m.id)); });
+    document.addEventListener("keydown", e => {
+      const modal = document.querySelector(".modal.open");
+      if (!modal) return;
+      if (e.key === "Escape") { e.preventDefault(); closeModal(modal.id); return; }
+      if (e.key !== "Tab") return;
+      const focusable = modalFocusable(modal);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+  }
+
+  function bindMobileView() {
+    const layout = document.querySelector(".builder-layout");
+    const buttons = document.querySelectorAll("[data-builder-view]");
+    const activateView = button => {
+      const view = button.dataset.builderView;
+      layout.dataset.mobileView = view;
+      buttons.forEach(item => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); item.tabIndex = active ? 0 : -1; });
+      document.querySelector(view === "preview" ? ".preview-panel" : ".builder-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => activateView(button));
+      button.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const targetIndex = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[targetIndex].focus();
+        activateView(buttons[targetIndex]);
+      });
+    });
   }
 
   function initAll() {
@@ -797,6 +946,6 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    bindTabs(); bindAddButtons(); bindSkills(); bindQuickSkills(); bindTemplateSwitch(); bindActions(); bindAiButtons(); initAll();
+    bindTabs(); bindAddButtons(); bindSkills(); bindQuickSkills(); bindTemplateSwitch(); bindActions(); bindMobileView(); bindAiButtons(); initAll();
   });
 })();

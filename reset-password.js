@@ -32,7 +32,7 @@
     button.disabled = true;
     button.textContent = 'Updating password…';
     try {
-      const response = await fetch(ElevateAuth.url('/auth/reset-password'), {
+      const response = await ElevateAuth.request('/auth/reset-password', {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({token, password})

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Elevate">
+  <rect width="64" height="64" rx="16" fill="#5b5bd6"/>
+  <path d="M18 43 32 15l14 28-14-7-14 7Zm14-14 5 2-5-10-5 10 5-2Z" fill="#fff"/>
+</svg>

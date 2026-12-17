@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Elevate AI career and resume platform">
+  <rect width="1200" height="630" fill="#f4f5ff"/>
+  <circle cx="1010" cy="90" r="250" fill="#dedefc"/>
+  <circle cx="1080" cy="610" r="330" fill="#e8e9ff"/>
+  <rect x="90" y="104" width="80" height="80" rx="22" fill="#5b5bd6"/>
+  <path d="m110 162 20-40 20 40-20-10-20 10Z" fill="#fff"/>
+  <text x="195" y="165" font-family="Arial, sans-serif" font-size="64" font-weight="700" fill="#20213a">Elevate</text>
+  <text x="90" y="305" font-family="Arial, sans-serif" font-size="66" font-weight="700" fill="#20213a">Build your next career move.</text>
+  <text x="90" y="385" font-family="Arial, sans-serif" font-size="34" fill="#55566e">Resumes, job search and career planning in one place.</text>
+</svg>

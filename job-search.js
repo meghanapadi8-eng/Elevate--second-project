@@ -70,6 +70,13 @@
     return String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
   }
 
+  function safeExternalUrl(value) {
+    try {
+      const url = new URL(String(value || ""), location.href);
+      return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+    } catch (_) { return ""; }
+  }
+
   function formatPosted(value) {
     if (!value) return "Date not listed";
     const d = new Date(value);
@@ -131,7 +138,8 @@
       card.querySelector(".apply-btn").addEventListener("click", () => {
         trackApplication(job, "Applied");
         showToast(`Application tracked for ${job.title}`, "bi-kanban");
-        if (job.url) window.open(job.url, "_blank", "noopener"); else window.open(`https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(job.title)}`, "_blank", "noopener");
+        const destination = safeExternalUrl(job.url) || `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(job.title)}`;
+        window.open(destination, "_blank", "noopener,noreferrer");
       });
       const tracked = applicationFor(job);
       if (tracked) {
@@ -235,7 +243,8 @@
     const modal = document.getElementById("jobDetailsModal");
     document.getElementById("jobModalTitle").textContent = job.title;
     const description = escapeHtml(job.description || "No description was provided by the job source.");
-    const sourceLink = job.url ? `<a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="${escapeHtml(job.url)}">View full listing <i class="bi bi-box-arrow-up-right"></i></a>` : "";
+    const jobUrl = safeExternalUrl(job.url);
+    const sourceLink = jobUrl ? `<a class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer" href="${escapeHtml(jobUrl)}">View full listing <i class="bi bi-box-arrow-up-right"></i></a>` : "";
     document.getElementById("jobModalBody").innerHTML = `
       <div class="job-detail-head"><strong>${escapeHtml(job.company)}</strong><span>${escapeHtml(cap(job.location))} · ${escapeHtml((job.type || "other").replace("-", " "))}</span></div>
       <div class="job-detail-grid"><div><small>Compensation</small><strong>${escapeHtml(job.salary || "Not listed")}</strong></div><div><small>Posted</small><strong>${escapeHtml(formatPosted(job.posted))}</strong></div><div><small>Match</small><strong>${getJobMatch(job) ? getJobMatch(job)+"%" : "Build a resume"}</strong></div></div>
@@ -261,7 +270,7 @@
     noResults.classList.add("d-none");
     try {
       const qs = new URLSearchParams({what: kw, where: loc, type, page: "1", limit: "20"});
-      const response = await fetch(`${window.ElevateAuth.url('/job-search')}?${qs.toString()}`, {headers:{Accept:"application/json"}});
+      const response = await window.ElevateAuth.request(`/job-search?${qs.toString()}`, {headers:{Accept:"application/json"}});
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (data.configured === false) {
@@ -269,13 +278,24 @@
         }
         throw new Error(data.error || `The jobs service returned an error (${response.status}).`);
       }
-      const sourceUrl = data.sourceUrl === "https://himalayas.app" || data.sourceUrl === "https://www.adzuna.com/"
-        ? data.sourceUrl
-        : "https://himalayas.app";
-      jobs = Array.isArray(data.jobs) ? data.jobs.map(job => ({...job, source:job.source || data.provider, sourceUrl})) : [];
+      const allowedSourceUrls = new Set(["https://himalayas.app", "https://www.adzuna.co.in/"]);
+      const providers = Array.isArray(data.providers) ? data.providers.filter(item => allowedSourceUrls.has(item.sourceUrl)) : [];
+      jobs = Array.isArray(data.jobs) ? data.jobs.map(job => ({
+        ...job,
+        source: job.source || data.provider,
+        sourceUrl: allowedSourceUrls.has(job.sourceUrl) ? job.sourceUrl : "https://himalayas.app"
+      })) : [];
       const sourceLink = jobSourceNotice.querySelector("a");
-      sourceLink.href = sourceUrl;
-      sourceLink.textContent = data.provider || "Himalayas";
+      sourceLink.href = providers[0]?.sourceUrl || "https://himalayas.app";
+      sourceLink.textContent = providers.map(item => item.name).join(" + ") || data.provider || "Himalayas";
+      const providerErrors = Array.isArray(data.providerErrors) ? data.providerErrors : [];
+      const noticeText = jobSourceNotice.firstChild;
+      if (noticeText) noticeText.textContent = data.partial
+        ? "Some job sources are temporarily unavailable; showing results from "
+        : "Live job listings are provided by ";
+      jobSourceNotice.classList.toggle("alert-warning", Boolean(data.partial));
+      jobSourceNotice.classList.toggle("alert-info", !data.partial);
+      jobSourceNotice.title = providerErrors.map(item => `${item.provider}: ${item.message}`).join("\n");
       jobSourceNotice.classList.toggle("d-none", !data.provider || showingSaved || showingApplications);
       render(jobs);
     } catch (error) {
@@ -302,7 +322,7 @@
     document.getElementById("linkLinkedIn").href = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}${l ? `&location=${encodeURIComponent(l)}` : ""}`;
     document.getElementById("linkIndeed").href = `https://in.indeed.com/jobs?q=${encodeURIComponent(q)}${l ? `&l=${encodeURIComponent(l)}` : ""}`;
     document.getElementById("linkNaukri").href = `https://www.naukri.com/${encodeURIComponent(q.replace(/\s+/g,'-'))}-jobs${l ? `-in-${encodeURIComponent(l.replace(/\s+/g,'-'))}` : ""}`;
-    document.getElementById("linkGlassdoor").href = `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}`;
+    document.getElementById("linkGlassdoor").href = `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${encodeURIComponent(q)}${l ? `&locT=C&locKeyword=${encodeURIComponent(l)}` : ""}`;
   }
 
   document.getElementById("searchBtn").addEventListener("click", applyFilters);

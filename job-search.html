@@ -45,9 +45,9 @@
     <div class="search-bar">
       <div class="search-input">
         <i class="bi bi-search"></i>
-        <input type="text" id="jobKeyword" placeholder="Job title or keyword — e.g. Frontend Developer">
+        <input type="text" id="jobKeyword" aria-label="Job title or keyword" placeholder="Job title or keyword — e.g. Frontend Developer">
       </div>
-      <select class="input" id="jobLocation">
+      <select class="input" id="jobLocation" aria-label="Job location">
         <option value="">Any location</option>
         <option value="remote">Remote</option>
         <option value="bangalore">Bangalore</option>
@@ -55,7 +55,7 @@
         <option value="mumbai">Mumbai</option>
         <option value="hyderabad">Hyderabad</option>
       </select>
-      <select class="input" id="jobType">
+      <select class="input" id="jobType" aria-label="Job type">
         <option value="">Any type</option>
         <option value="internship">Internship</option>
         <option value="full-time">Full-time</option>
@@ -67,10 +67,10 @@
 
     <div class="platform-row">
       <span>Search directly on:</span>
-      <a href="#" id="linkLinkedIn" target="_blank" rel="noopener" class="platform-chip"><i class="bi bi-linkedin"></i> LinkedIn</a>
-      <a href="#" id="linkIndeed" target="_blank" rel="noopener" class="platform-chip"><i class="bi bi-briefcase"></i> Indeed</a>
-      <a href="#" id="linkNaukri" target="_blank" rel="noopener" class="platform-chip"><i class="bi bi-building"></i> Naukri</a>
-      <a href="#" id="linkGlassdoor" target="_blank" rel="noopener" class="platform-chip"><i class="bi bi-star"></i> Glassdoor</a>
+      <a href="https://www.linkedin.com/jobs/search/" id="linkLinkedIn" target="_blank" rel="noopener noreferrer" class="platform-chip"><i class="bi bi-linkedin"></i> LinkedIn</a>
+      <a href="https://in.indeed.com/jobs" id="linkIndeed" target="_blank" rel="noopener noreferrer" class="platform-chip"><i class="bi bi-briefcase"></i> Indeed</a>
+      <a href="https://www.naukri.com/jobs-in-india" id="linkNaukri" target="_blank" rel="noopener noreferrer" class="platform-chip"><i class="bi bi-building"></i> Naukri</a>
+      <a href="https://www.glassdoor.co.in/Job/index.htm" id="linkGlassdoor" target="_blank" rel="noopener noreferrer" class="platform-chip"><i class="bi bi-star"></i> Glassdoor</a>
     </div>
 
     <div id="jobSourceNotice" class="alert alert-info d-none" role="status">

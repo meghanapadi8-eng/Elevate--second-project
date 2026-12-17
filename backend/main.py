@@ -25,7 +25,9 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+
+from backend.job_providers import search_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,10 +55,12 @@ DB_PATH = Path(os.getenv("ELEVATE_SQLITE_PATH", str(ROOT / "data" / "elevate.sql
 IS_PRODUCTION = os.getenv("ELEVATE_ENV", "development").lower() == "production"
 JWT_SECRET = os.getenv("ELEVATE_JWT_SECRET", "" if IS_PRODUCTION else "Elevate_Local_2026_7fK9mP2xQ8vR4nL6").strip()
 TOKEN_TTL = 12 * 60 * 60
+OAUTH_STATE_TTL = 10 * 60
+OAUTH_EXCHANGE_TTL = 5 * 60
 OPENAI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.6-luna").strip()
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest").strip()
 rate_state: dict[tuple[str, str], tuple[float, int]] = {}
 rate_lock = threading.Lock()
 
@@ -87,7 +91,8 @@ def initialize_database() -> None:
                 name TEXT NOT NULL,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_login_at TEXT
             );
             CREATE TABLE IF NOT EXISTS auth_sessions (
                 session_id TEXT PRIMARY KEY,
@@ -136,6 +141,15 @@ def initialize_database() -> None:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_letters_user_updated ON letters(user_id, updated_at);
+            CREATE TABLE IF NOT EXISTS copilot_conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                messages TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_copilot_conversations_user_updated ON copilot_conversations(user_id, updated_at);
             CREATE TABLE IF NOT EXISTS profiles (
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                 phone TEXT,
@@ -154,8 +168,39 @@ def initialize_database() -> None:
                 expires_at TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS auth_identities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                provider_subject TEXT NOT NULL,
+                provider_email TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(provider, provider_subject),
+                UNIQUE(user_id, provider)
+            );
+            CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
+            CREATE TABLE IF NOT EXISTS oauth_attempts (
+                state_hash TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                code_verifier TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS oauth_exchanges (
+                code_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
             """
         )
+        # Existing databases were created before last_login_at was tracked.
+        user_columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+        if "last_login_at" not in user_columns:
+            db.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT")
 
 
 @asynccontextmanager
@@ -171,7 +216,7 @@ cors_origins = [
     origin.strip()
     for origin in os.getenv(
         "ELEVATE_CORS_ORIGINS",
-        "http://localhost,http://127.0.0.1,http://localhost:80,http://127.0.0.1:80,http://localhost:5500,http://127.0.0.1:5500",
+        "http://localhost,http://127.0.0.1,http://localhost:80,http://127.0.0.1:80,http://localhost:5500,http://127.0.0.1:5500,http://localhost:8080,http://127.0.0.1:8080",
     ).split(",")
     if origin.strip()
 ]
@@ -192,7 +237,7 @@ async def response_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=()"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; "
         "object-src 'none'; img-src 'self' data: https:; "
@@ -222,7 +267,7 @@ async def server_error(_: Request, exc: Exception):
 
 
 def now_text() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def json_dump(value: Any) -> str:
@@ -239,7 +284,13 @@ def json_load(value: str | None, fallback: Any = None) -> Any:
 
 
 def user_view(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
-    return {"id": int(row["id"]), "name": row["name"], "email": row["email"]}
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "email": row["email"],
+        "created_at": row["created_at"] if "created_at" in row.keys() else None,
+        "last_login_at": row["last_login_at"] if "last_login_at" in row.keys() else None,
+    }
 
 
 def rate_limit(request: Request, bucket: str, limit: int, window: int) -> None:
@@ -340,6 +391,50 @@ def valid_email(value: Any) -> str:
     return email
 
 
+def google_oauth_config() -> dict[str, str] | None:
+    client_id = os.getenv("ELEVATE_GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("ELEVATE_GOOGLE_CLIENT_SECRET", "").strip()
+    redirect_uri = os.getenv("ELEVATE_GOOGLE_REDIRECT_URI", "").strip()
+    frontend_url = os.getenv("ELEVATE_BASE_URL", "").strip().rstrip("/")
+    if not all((client_id, client_secret, redirect_uri, frontend_url)):
+        return None
+    redirect = urlparse(redirect_uri)
+    frontend = urlparse(frontend_url)
+    allowed_scheme = "https" if IS_PRODUCTION else ("http", "https")
+    if redirect.scheme not in allowed_scheme or frontend.scheme not in allowed_scheme or not redirect.netloc or not frontend.netloc:
+        return None
+    return {"client_id": client_id, "client_secret": client_secret, "redirect_uri": redirect_uri, "frontend_url": frontend_url}
+
+
+def oauth_fragment_redirect(config: dict[str, str], page: str = "login.html", **values: str) -> RedirectResponse:
+    fragment = "&".join(f"{quote(key)}={quote(value)}" for key, value in values.items())
+    return RedirectResponse(f"{config['frontend_url']}/{page}#{fragment}", status_code=303)
+
+
+def google_claims(id_token: str, client_id: str) -> dict[str, Any]:
+    """Validate a Google ID token through Google's tokeninfo endpoint."""
+    try:
+        response = httpx.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": id_token}, timeout=10)
+        response.raise_for_status()
+        claims = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Google could not verify this sign-in. Please try again.") from None
+    if claims.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
+        raise HTTPException(401, "Google returned an invalid token issuer.")
+    if claims.get("aud") != client_id:
+        raise HTTPException(401, "Google returned a token for a different application.")
+    if str(claims.get("email_verified", "")).lower() != "true":
+        raise HTTPException(401, "Your Google email must be verified.")
+    try:
+        if int(claims.get("exp", 0)) <= int(time.time()):
+            raise HTTPException(401, "Google sign-in expired. Please try again.")
+    except (TypeError, ValueError):
+        raise HTTPException(401, "Google returned an invalid token.") from None
+    if not str(claims.get("sub", "")).strip():
+        raise HTTPException(401, "Google returned an invalid account identifier.")
+    return claims
+
+
 @app.get("/health")
 def health():
     with database() as db:
@@ -380,7 +475,7 @@ def login(data: dict[str, Any], request: Request):
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or not password:
         raise HTTPException(401, "Incorrect email or password.")
     with database() as db:
-        row = db.execute("SELECT id,name,email,password_hash FROM users WHERE email=?", (email,)).fetchone()
+        row = db.execute("SELECT id,name,email,password_hash,created_at,last_login_at FROM users WHERE email=?", (email,)).fetchone()
     if not row:
         raise HTTPException(401, "Incorrect email or password.")
     try:
@@ -389,7 +484,11 @@ def login(data: dict[str, Any], request: Request):
         valid = False
     if not valid:
         raise HTTPException(401, "Incorrect email or password.")
-    user = user_view(row)
+    logged_in_at = now_text()
+    with database() as db:
+        db.execute("UPDATE users SET last_login_at=? WHERE id=?", (logged_in_at, row["id"]))
+        updated_row = db.execute("SELECT id,name,email,created_at,last_login_at FROM users WHERE id=?", (row["id"],)).fetchone()
+    user = user_view(updated_row)
     return {"user": user, "token": create_token(user)}
 
 
@@ -403,9 +502,169 @@ def logout(user: dict[str, Any] = Depends(current_user)):
     return {"ok": True}
 
 
+@app.delete("/auth/account")
+def delete_account(request: Request, user: dict[str, Any] = Depends(current_user)):
+    """Permanently remove the authenticated account and its dependent data."""
+    rate_limit(request, "delete-account", 5, 3600)
+    with database() as db:
+        result = db.execute("DELETE FROM users WHERE id=?", (user["id"],))
+    if not result.rowcount:
+        raise HTTPException(404, "Account not found.")
+    return {"ok": True}
+
+
 @app.get("/auth/me")
 def get_me(user: dict[str, Any] = Depends(current_user)):
     return {"user": user_view(user)}
+
+
+@app.get("/auth/google/status")
+def google_status():
+    return {"enabled": google_oauth_config() is not None}
+
+
+@app.post("/auth/google/start")
+def google_start(data: dict[str, Any], request: Request, authorization: str | None = Header(default=None)):
+    rate_limit(request, "google-oauth-start", 20, 900)
+    config = google_oauth_config()
+    if not config:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    mode = str(data.get("mode") or "login").lower()
+    if mode not in ("login", "link"):
+        raise HTTPException(400, "Invalid Google sign-in mode.")
+    user_id = None
+    if mode == "link":
+        user_id = current_user(authorization)["id"]
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = b64url(hashlib.sha256(verifier.encode()).digest())
+    expires_at = int(time.time()) + OAUTH_STATE_TTL
+    with database() as db:
+        db.execute("DELETE FROM oauth_attempts WHERE expires_at<=?", (int(time.time()),))
+        db.execute(
+            "INSERT INTO oauth_attempts(state_hash,provider,mode,user_id,code_verifier,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+            (hashlib.sha256(state.encode()).hexdigest(), "google", mode, user_id, verifier, expires_at, now_text()),
+        )
+    params = {
+        "client_id": config["client_id"], "redirect_uri": config["redirect_uri"], "response_type": "code",
+        "scope": "openid email profile", "state": state, "code_challenge": challenge,
+        "code_challenge_method": "S256", "prompt": "select_account",
+    }
+    query = "&".join(f"{quote(key)}={quote(value)}" for key, value in params.items())
+    return {"authorization_url": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"}
+
+
+@app.get("/auth/google/callback")
+def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    rate_limit(request, "google-oauth-callback", 40, 900)
+    config = google_oauth_config()
+    if not config:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    if error:
+        return oauth_fragment_redirect(config, oauth_error="Google sign-in was cancelled or denied.")
+    if not state or not code:
+        return oauth_fragment_redirect(config, oauth_error="Google returned an incomplete sign-in response.")
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    with database() as db:
+        attempt = db.execute(
+            "SELECT mode,user_id,code_verifier,expires_at FROM oauth_attempts WHERE state_hash=? AND provider='google'",
+            (state_hash,),
+        ).fetchone()
+        if attempt:
+            db.execute("DELETE FROM oauth_attempts WHERE state_hash=?", (state_hash,))
+    if not attempt or int(attempt["expires_at"]) <= int(time.time()):
+        return oauth_fragment_redirect(config, oauth_error="This Google sign-in request expired or was already used.")
+    try:
+        token_response = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={"client_id": config["client_id"], "client_secret": config["client_secret"], "code": code,
+                  "code_verifier": attempt["code_verifier"], "grant_type": "authorization_code", "redirect_uri": config["redirect_uri"]},
+            timeout=10,
+        )
+        token_response.raise_for_status()
+        id_token = str(token_response.json().get("id_token") or "")
+        if not id_token:
+            raise HTTPException(401, "Google did not return an identity token.")
+        claims = google_claims(id_token, config["client_id"])
+        email = valid_email(claims.get("email"))
+        subject = str(claims["sub"])
+        display_name = str(claims.get("name") or email.split("@", 1)[0]).strip()[:120]
+        with database() as db:
+            identity = db.execute(
+                "SELECT user_id FROM auth_identities WHERE provider='google' AND provider_subject=?", (subject,)
+            ).fetchone()
+            if attempt["mode"] == "link":
+                user_id = int(attempt["user_id"])
+                account = db.execute("SELECT id,email FROM users WHERE id=?", (user_id,)).fetchone()
+                if not account or account["email"].lower() != email:
+                    raise HTTPException(409, "Google email must match your authenticated Elevate account.")
+                if identity and int(identity["user_id"]) != user_id:
+                    raise HTTPException(409, "This Google account is already linked to another Elevate account.")
+                existing_provider = db.execute(
+                    "SELECT provider_subject FROM auth_identities WHERE user_id=? AND provider='google'", (user_id,)
+                ).fetchone()
+                if existing_provider and existing_provider["provider_subject"] != subject:
+                    raise HTTPException(409, "A different Google account is already linked.")
+                db.execute(
+                    "INSERT OR IGNORE INTO auth_identities(user_id,provider,provider_subject,provider_email,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (user_id, "google", subject, email, now_text(), now_text()),
+                )
+            elif identity:
+                user_id = int(identity["user_id"])
+            else:
+                existing_user = db.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+                if existing_user:
+                    raise HTTPException(409, "An Elevate account already uses this email. Sign in with your password, then link Google from your profile.")
+                cursor = db.execute(
+                    "INSERT INTO users(name,email,password_hash) VALUES(?,?,?)",
+                    (display_name or "Elevate user", email, "!oauth-only"),
+                )
+                user_id = int(cursor.lastrowid)
+                db.execute(
+                    "INSERT INTO auth_identities(user_id,provider,provider_subject,provider_email,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (user_id, "google", subject, email, now_text(), now_text()),
+                )
+            exchange = secrets.token_urlsafe(32)
+            db.execute("DELETE FROM oauth_exchanges WHERE expires_at<=?", (int(time.time()),))
+            db.execute(
+                "INSERT INTO oauth_exchanges(code_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)",
+                (hashlib.sha256(exchange.encode()).hexdigest(), user_id, int(time.time()) + OAUTH_EXCHANGE_TTL, now_text()),
+            )
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_exchange=exchange, oauth_mode=str(attempt["mode"]))
+    except HTTPException as exc:
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_error=str(exc.detail))
+    except (httpx.HTTPError, ValueError):
+        page = "profile.html" if attempt["mode"] == "link" else "login.html"
+        return oauth_fragment_redirect(config, page=page, oauth_error="Google sign-in is temporarily unavailable. Please try again.")
+
+
+@app.post("/auth/google/exchange")
+def google_exchange(data: dict[str, Any], request: Request):
+    rate_limit(request, "google-oauth-exchange", 30, 900)
+    code = str(data.get("code") or "")
+    if not code or len(code) > 256:
+        raise HTTPException(400, "Invalid Google sign-in exchange.")
+    code_hash = hashlib.sha256(code.encode()).hexdigest()
+    with database() as db:
+        row = db.execute("SELECT user_id,expires_at FROM oauth_exchanges WHERE code_hash=?", (code_hash,)).fetchone()
+        if row:
+            db.execute("DELETE FROM oauth_exchanges WHERE code_hash=?", (code_hash,))
+        if not row or int(row["expires_at"]) <= int(time.time()):
+            raise HTTPException(400, "This Google sign-in exchange expired or was already used.")
+        user = db.execute("SELECT id,name,email FROM users WHERE id=?", (row["user_id"],)).fetchone()
+    if not user:
+        raise HTTPException(404, "Account not found.")
+    view = user_view(user)
+    return {"user": view, "token": create_token(view)}
+
+
+@app.get("/auth/identities")
+def auth_identities(user: dict[str, Any] = Depends(current_user)):
+    with database() as db:
+        rows = db.execute("SELECT provider,provider_email,created_at FROM auth_identities WHERE user_id=?", (user["id"],)).fetchall()
+    return {"identities": [dict(row) for row in rows]}
 
 
 def send_password_reset_email(recipient: str, recipient_name: str, reset_url: str) -> None:
@@ -832,31 +1091,61 @@ def job_match(data: dict[str, Any], user: dict[str, Any] = Depends(current_user)
     return {"ok": True, "analysis": {"score": score, "keywordCoverage": keyword_percent, "matched": matched[:30], "missing": missing[:20], "recommendations": recommendations}}
 
 
+def provider_error_message(status_code: int) -> tuple[int, str]:
+    """Translate provider failures without leaking provider response details."""
+    if status_code == 429:
+        return 429, "AI usage limit reached. Please wait a minute and try again."
+    if status_code in (401, 403):
+        return 503, "AI authentication is unavailable. Please contact support."
+    if status_code == 404:
+        return 503, "The configured AI model is unavailable. Please contact support."
+    if status_code == 400:
+        return 422, "The AI request could not be processed. Try shortening your resume content."
+    if status_code >= 500:
+        return 503, "The AI provider is temporarily unavailable. Please try again shortly."
+    return 502, "The AI provider could not complete the request. Please try again."
+
+
 def ai_text(prompt: str, max_tokens: int = 900) -> str:
     if not OPENAI_KEY and not GEMINI_KEY:
         raise HTTPException(503, "AI is not configured yet. Set GEMINI_API_KEY or OPENAI_API_KEY on the server.")
     try:
-        if GEMINI_KEY:
-            response = httpx.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-                headers={"x-goog-api-key": GEMINI_KEY},
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"maxOutputTokens": max_tokens},
-                },
-                timeout=45,
-            )
-        else:
-            response = httpx.post(
-                "https://api.openai.com/v1/responses",
-                headers={"Authorization": f"Bearer {OPENAI_KEY}"},
-                json={"model": OPENAI_MODEL, "input": prompt, "max_output_tokens": max_tokens},
-                timeout=45,
-            )
+        for attempt in range(2):
+            if GEMINI_KEY:
+                response = httpx.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+                    headers={"x-goog-api-key": GEMINI_KEY},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"maxOutputTokens": max_tokens},
+                    },
+                    timeout=45,
+                )
+            else:
+                response = httpx.post(
+                    "https://api.openai.com/v1/responses",
+                    headers={"Authorization": f"Bearer {OPENAI_KEY}"},
+                    json={"model": OPENAI_MODEL, "input": prompt, "max_output_tokens": max_tokens},
+                    timeout=45,
+                )
+            if response.status_code < 500 or attempt == 1:
+                break
+            logging.warning("AI provider returned HTTP %s; retrying once", response.status_code)
+            time.sleep(1)
         response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logging.error("AI provider request failed: %s", type(exc).__name__)
-        raise HTTPException(502, "AI provider request failed.") from None
+    except httpx.TimeoutException:
+        logging.warning("AI provider request timed out")
+        raise HTTPException(504, "The AI provider took too long to respond. Please try again.") from None
+    except httpx.HTTPStatusError as exc:
+        provider = "Gemini" if GEMINI_KEY else "OpenAI"
+        status_code = exc.response.status_code
+        # Log only status metadata. Provider bodies can echo submitted personal data.
+        logging.warning("%s request failed with HTTP %s", provider, status_code)
+        public_status, message = provider_error_message(status_code)
+        raise HTTPException(public_status, message) from None
+    except httpx.RequestError as exc:
+        logging.warning("AI provider connection failed: %s", type(exc).__name__)
+        raise HTTPException(503, "Elevate could not reach the AI provider. Please try again shortly.") from None
     result = response.json()
     if GEMINI_KEY:
         text = "".join(
@@ -897,12 +1186,116 @@ def ai_task(data: dict[str, Any], request: Request, user: dict[str, Any] = Depen
     if task not in rules:
         raise HTTPException(400, "Unsupported AI task.")
     resume = payload.get("resume") if isinstance(payload.get("resume"), dict) else {}
+    resume_text = json_dump(resume)
+    item_text = json_dump(payload.get("item", {}))
+    # Keep requests comfortably below provider input limits and avoid sending
+    # unlimited browser/localStorage data to a third party.
+    resume_text = resume_text[:24000]
+    item_text = item_text[:8000]
     prompt = (
-        f"{rules[task]}\n\nRESUME DATA:\n{json_dump(resume)}"
-        f"\n\nITEM:\n{json_dump(payload.get('item', {}))}"
+        f"{rules[task]}\n\nRESUME DATA:\n{resume_text}"
+        f"\n\nITEM:\n{item_text}"
         f"\n\nJOB DESCRIPTION:\n{str(payload.get('jobDescription') or '')[:12000]}"
     )
     return {"ok": True, "task": task, "text": ai_text(prompt, 700)}
+
+
+def ai_json(prompt: str, max_tokens: int = 900) -> dict[str, Any]:
+    text = ai_text(prompt, max_tokens).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        raise HTTPException(502, "AI returned an invalid structured response. Please try again.") from None
+    if not isinstance(result, dict):
+        raise HTTPException(502, "AI returned an invalid structured response. Please try again.")
+    return result
+
+
+@app.post("/interview-coach/question")
+def interview_coach_question(data: dict[str, Any], request: Request, user: dict[str, Any] = Depends(current_user)):
+    rate_limit(request, "interview-coach-question", 30, 3600)
+    role = str(data.get("role") or "").strip()[:120]
+    company = str(data.get("company") or "").strip()[:120]
+    round_name = str(data.get("round") or "personal").strip().lower()
+    previous = data.get("previousQuestions") if isinstance(data.get("previousQuestions"), list) else []
+    if not role:
+        raise HTTPException(400, "Enter the role you are preparing for.")
+    if round_name not in ("personal", "technical"):
+        raise HTTPException(400, "Choose a valid interview round.")
+    prompt = (
+        "You are an interview coach. Return ONLY valid JSON with keys question, focus, answerGuide. "
+        "Ask exactly one realistic question. Do not invent facts about the candidate or company. "
+        f"ROUND: {round_name}\nROLE: {role}\nCOMPANY: {company or 'Not specified'}\n"
+        f"QUESTIONS ALREADY ASKED (do not repeat): {json_dump(previous[-12:])}\n"
+        + ("For a personal/HR round, assess motivation, communication, self-awareness, teamwork, conflict, leadership, or career goals."
+           if round_name == "personal" else
+           "For a technical round, assess role-relevant concepts, problem solving, trade-offs, debugging, design, tools, or practical scenarios. Keep it answerable without inventing a company-specific stack.")
+    )
+    result = ai_json(prompt, 550)
+    question = str(result.get("question") or "").strip()
+    if not question:
+        raise HTTPException(502, "AI did not return an interview question. Please try again.")
+    return {"ok": True, "question": question, "focus": str(result.get("focus") or "").strip(), "answerGuide": str(result.get("answerGuide") or "").strip()}
+
+
+@app.post("/interview-coach/feedback")
+def interview_coach_feedback(data: dict[str, Any], request: Request, user: dict[str, Any] = Depends(current_user)):
+    rate_limit(request, "interview-coach-feedback", 30, 3600)
+    role = str(data.get("role") or "").strip()[:120]
+    round_name = str(data.get("round") or "personal").strip().lower()
+    question = str(data.get("question") or "").strip()[:1800]
+    answer = str(data.get("answer") or "").strip()[:6000]
+    delivery = data.get("deliveryMetrics") if isinstance(data.get("deliveryMetrics"), dict) else {}
+    if not role or not question:
+        raise HTTPException(400, "Start an interview question before requesting feedback.")
+    if round_name not in ("personal", "technical"):
+        raise HTTPException(400, "Choose a valid interview round.")
+    if len(answer) < 30:
+        raise HTTPException(400, "Give a fuller answer before requesting AI feedback.")
+    prompt = (
+        "You are a fair interview coach. Evaluate only the supplied answer; never assume missing experience or facts. "
+        "Return ONLY valid JSON with: score (integer 0-100), dimensions (object with relevance, clarity, evidence, depth integers 0-100), "
+        "readiness (object with score integer 0-100 and label string), communication (object with structure, concision, pace, fillerControl integers 0-100), "
+        "strengths (array of 2-4 concise strings), improvements (array of 2-4 concise strings), suggestions (array of 2-4 specific practice actions), "
+        "improvedAnswerGuide (string; an outline using only facts present in the answer, never a fabricated model answer), nextStep (string). "
+        "For pace and fillerControl, use delivery metrics only when supplied; otherwise score transcript communication and explicitly avoid claims about tone, pronunciation, or confidence. "
+        f"ROUND: {round_name}\nROLE: {role}\nQUESTION: {question}\nCANDIDATE ANSWER: {answer}\nDELIVERY METRICS: {json_dump(delivery)[:1000]}"
+    )
+    result = ai_json(prompt, 900)
+    try:
+        score = max(0, min(100, int(round(float(result.get("score", 0))))))
+    except (TypeError, ValueError):
+        raise HTTPException(502, "AI returned an invalid score. Please try again.") from None
+    dimensions = result.get("dimensions") if isinstance(result.get("dimensions"), dict) else {}
+    clean_dimensions = {}
+    for name in ("relevance", "clarity", "evidence", "depth"):
+        try:
+            clean_dimensions[name] = max(0, min(100, int(round(float(dimensions.get(name, 0))))))
+        except (TypeError, ValueError):
+            clean_dimensions[name] = 0
+    def score_map(value: Any, names: tuple[str, ...]) -> dict[str, int]:
+        source = value if isinstance(value, dict) else {}
+        cleaned: dict[str, int] = {}
+        for name in names:
+            try:
+                cleaned[name] = max(0, min(100, int(round(float(source.get(name, 0))))))
+            except (TypeError, ValueError):
+                cleaned[name] = 0
+        return cleaned
+    readiness = result.get("readiness") if isinstance(result.get("readiness"), dict) else {}
+    try:
+        readiness_score = max(0, min(100, int(round(float(readiness.get("score", score))))))
+    except (TypeError, ValueError):
+        readiness_score = score
+    return {"ok": True, "feedback": {"score": score, "dimensions": clean_dimensions,
+        "readiness": {"score": readiness_score, "label": str(readiness.get("label") or "Building readiness")[:80]},
+        "communication": score_map(result.get("communication"), ("structure", "concision", "pace", "fillerControl")),
+        "strengths": [str(item)[:300] for item in result.get("strengths", []) if str(item).strip()][:4],
+        "improvements": [str(item)[:300] for item in result.get("improvements", []) if str(item).strip()][:4],
+        "suggestions": [str(item)[:300] for item in result.get("suggestions", []) if str(item).strip()][:4],
+        "improvedAnswerGuide": str(result.get("improvedAnswerGuide") or "").strip()[:1800],
+        "nextStep": str(result.get("nextStep") or "").strip()[:500]}}
 
 
 @app.post("/career-plan")
@@ -1007,8 +1400,68 @@ def guided_copilot(message: str, context: dict[str, Any], *, ai_unavailable: boo
     return status + "\n\n" + answer
 
 
+def validated_copilot_messages(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list) or not value or len(value) > 80:
+        raise HTTPException(400, "Conversation must contain between 1 and 80 messages.")
+    messages = []
+    for item in value:
+        role = str(item.get("role") or "") if isinstance(item, dict) else ""
+        text = str(item.get("text") or "").strip() if isinstance(item, dict) else ""
+        if role not in ("user", "ai") or not text or len(text) > 6000:
+            raise HTTPException(400, "Conversation contains an invalid message.")
+        messages.append({"role": role, "text": text})
+    return messages
+
+
+def conversation_view(row: sqlite3.Row, include_messages: bool = False) -> dict[str, Any]:
+    result = {"id": int(row["id"]), "title": row["title"], "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+    if include_messages:
+        result["messages"] = json_load(row["messages"], [])
+    return result
+
+
+@app.get("/copilot/conversations")
+def list_copilot_conversations(user: dict[str, Any] = Depends(current_user)):
+    with database() as db:
+        rows = db.execute("SELECT id,title,created_at,updated_at FROM copilot_conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 30", (user["id"],)).fetchall()
+    return {"conversations": [conversation_view(row) for row in rows]}
+
+
+@app.get("/copilot/conversations/{conversation_id}")
+def get_copilot_conversation(conversation_id: int, user: dict[str, Any] = Depends(current_user)):
+    with database() as db:
+        row = db.execute("SELECT * FROM copilot_conversations WHERE id=? AND user_id=?", (conversation_id, user["id"])).fetchone()
+    if not row:
+        raise HTTPException(404, "Conversation not found.")
+    return {"conversation": conversation_view(row, include_messages=True)}
+
+
+@app.post("/copilot/conversations", status_code=201)
+def create_copilot_conversation(data: dict[str, Any], user: dict[str, Any] = Depends(current_user)):
+    messages = validated_copilot_messages(data.get("messages"))
+    title = str(data.get("title") or messages[0]["text"]).strip()[:80] or "Copilot conversation"
+    timestamp = now_text()
+    with database() as db:
+        cursor = db.execute("INSERT INTO copilot_conversations(user_id,title,messages,created_at,updated_at) VALUES(?,?,?,?,?)", (user["id"], title, json_dump(messages), timestamp, timestamp))
+        conversation_id = cursor.lastrowid
+    return {"conversation": {"id": conversation_id, "title": title, "createdAt": timestamp, "updatedAt": timestamp}}
+
+
+@app.put("/copilot/conversations/{conversation_id}")
+def update_copilot_conversation(conversation_id: int, data: dict[str, Any], user: dict[str, Any] = Depends(current_user)):
+    messages = validated_copilot_messages(data.get("messages"))
+    title = str(data.get("title") or messages[0]["text"]).strip()[:80] or "Copilot conversation"
+    timestamp = now_text()
+    with database() as db:
+        cursor = db.execute("UPDATE copilot_conversations SET title=?,messages=?,updated_at=? WHERE id=? AND user_id=?", (title, json_dump(messages), timestamp, conversation_id, user["id"]))
+    if not cursor.rowcount:
+        raise HTTPException(404, "Conversation not found.")
+    return {"conversation": {"id": conversation_id, "title": title, "updatedAt": timestamp}}
+
+
 @app.post("/copilot")
-def copilot(data: dict[str, Any], user: dict[str, Any] = Depends(current_user)):
+def copilot(data: dict[str, Any], request: Request, user: dict[str, Any] = Depends(current_user)):
+    rate_limit(request, "copilot", 30, 3600)
     message = str(data.get("message") or "").strip()
     if not message:
         raise HTTPException(400, "Please enter a question.")
@@ -1060,6 +1513,7 @@ def fetch_json(url: str, params: dict[str, Any] | None = None) -> tuple[dict[str
 @app.get("/job-search")
 def job_search(request: Request, what: str = "", where: str = "", type: str = "", page: int = 1, limit: int = 20):
     rate_limit(request, "job-search", 60, 3600)
+    return search_jobs(fetch_json, what, where, type, page, limit)
     app_id, app_key = os.getenv("ADZUNA_APP_ID", "").strip(), os.getenv("ADZUNA_APP_KEY", "").strip()
     if not app_id or not app_key:
         page, limit = max(1, min(50, page)), max(1, min(20, limit))
